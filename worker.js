@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.17.0";
+const APP_VERSION="3.18.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "管理者専用の操作監査ログと教官活動実績の期間集計を追加"
+  "研修別統計・月間活動報告・バックアップを追加（研修システム単体運用）"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -1570,6 +1570,28 @@ async function runTrainingDeadlineNotices(env){
       if(r.ok)await mark(new Date().toISOString());else if(r.status===429)break;
     }catch(e){console.error('deadline notice delivery failed',n.profile_id,e);}
   }
+}
+
+async function ensureHandoff3171(env){
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS handoff_history3171(id INTEGER PRIMARY KEY AUTOINCREMENT,profile_id INTEGER NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,memo TEXT NOT NULL)").run();
+}
+async function runStalledTraining3171(env){
+ const webhook=String(env.DISCORD_TRAINING_WEBHOOK_URL||'').trim();
+ if(!webhook||new Date(Date.now()+9*3600000).getUTCHours()<9)return;
+ await ensureTraineeProfiles(env);
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS stalled_notice3171(profile_id INTEGER NOT NULL,cycle TEXT NOT NULL,last_day TEXT NOT NULL,stage INTEGER NOT NULL,sent_at TEXT NOT NULL,PRIMARY KEY(profile_id,cycle,last_day,stage))").run();
+ const profiles=(await env.DB.prepare('SELECT id,player_name,login_name,discord_id FROM trainee_profiles').all()).results||[];
+ const today=jstTodayYmd();
+ for(const p of profiles){try{
+ const c=await getTraineeCycleInfo(env,p);if(!c.started||c.all_completed||c.days_remaining<=0)continue;
+ const key=String(p.discord_id||p.login_name||p.player_name||'').trim();if(!key)continue;
+ const last=await env.DB.prepare("SELECT MAX(substr(COALESCE(NULLIF(completed_at,''),confirmed_date),1,10)) AS d FROM reservations WHERE lower(trim(discord_id))=lower(trim(?)) AND status IN ('completed','retake') AND substr(COALESCE(NULLIF(completed_at,''),confirmed_date),1,10) BETWEEN ? AND ?").bind(key,c.start_date,today).first();
+ const day=last?.d||c.start_date,days=calendarDaysBetweenYmd(day,today),stage=Math.floor(days/7);if(stage<1)continue;
+ if(await env.DB.prepare('SELECT 1 FROM stalled_notice3171 WHERE profile_id=? AND cycle=? AND last_day=? AND stage=?').bind(p.id,c.start_date,day,stage).first())continue;
+ const role=String(env.DISCORD_TRAINING_ROLE_ID||'').trim(),mention=/^[0-9]{15,25}$/.test(role);
+ const body={username:'LOMITA POLICE 研修管理',content:mention?'<@&'+role+'>':undefined,allowed_mentions:{parse:[],roles:mention?[role]:[]},embeds:[{title:'⚠️ 研修停滞者通知',color:16705372,description:'受講状況の確認をお願いします。',fields:[{name:'研修生',value:String(p.player_name||'研修生').slice(0,200)},{name:'最終受講日',value:day},{name:'未受講期間',value:days+'日'},{name:'研修進捗',value:c.completed+' / '+c.total}]}]};
+ const r=await fetch(webhook,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});if(r.status===429)break;if(r.ok)await env.DB.prepare('INSERT OR IGNORE INTO stalled_notice3171 VALUES(?,?,?,?,?)').bind(p.id,c.start_date,day,stage,new Date().toISOString()).run();
+ }catch(e){console.error('stalled notice failed',p.id,String(e));}}
 }
 
 async function resetOneExpiredTrainingCycle(env,profile){
@@ -5260,7 +5282,7 @@ const ADMIN_BODY = `
 <button id="tabGraduates" class="btn" type="button" onclick="showAdminSection('graduates')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 8l10-5 10 5-10 5z M6 10v7l6 3 6-3v-7"/></svg><span>全研修修了者・統計</span></button>
 </div>
 
-  <div class="ownerOnly" style="display:none"><details class="card"><summary>操作監査ログ（管理者専用）</summary><button class="btn small" onclick="loadAudit317(0)">最新100件</button><button class="btn small" onclick="loadAudit317(auditBefore317)">次の100件</button><div id="audit317"></div></details></div>
+  <details class="card"><summary>研修別合格率・受講統計</summary><label>開始日 <input type="date" id="statsStart318"></label><label>終了日（含まない） <input type="date" id="statsEnd318"></label><button class="btn small" onclick="loadStats318()">集計</button><div id="stats318"></div></details><div class="ownerOnly" style="display:none"><details class="card"><summary>バックアップ</summary><button class="btn small" onclick="backupNow318()">手動バックアップ</button><div id="backup318"></div></details></div><div class="ownerOnly" style="display:none"><details class="card"><summary>操作監査ログ（管理者専用）</summary><button class="btn small" onclick="loadAudit317(0)">最新100件</button><button class="btn small" onclick="loadAudit317(auditBefore317)">次の100件</button><div id="audit317"></div></details></div>
   <div id="graduatesSection" style="display:none">
    <div class="section">全研修修了者・統計</div>
    <div class="card"><div class="grid2"><div class="field"><label>修了日 開始</label><input id="gradFrom" type="date" onchange="renderGraduates()"></div><div class="field"><label>修了日 終了</label><input id="gradTo" type="date" onchange="renderGraduates()"></div></div>
@@ -6490,6 +6512,8 @@ function showAdminSection(section){
  if(surveys)loadAdminSurveys();
 }
 let auditBefore317=0;
+async function loadStats318(){const el=document.getElementById('stats318');try{const q=new URLSearchParams({start:document.getElementById('statsStart318').value,end:document.getElementById('statsEnd318').value});const r=await fetch('/api/admin/stats318?'+q,{headers:auth()});if(!r.ok)throw Error('取得失敗');const d=await r.json();el.innerHTML=d.rows.map(x=>'<div class="card"><b>'+esc(x.title)+'</b><div>受講 '+Number(x.attempts)+'件 / 修了 '+Number(x.passed||0)+'件 / 合格率 '+(x.attempts?(100*x.passed/x.attempts).toFixed(1)+'%':'—')+' / 平均受講回数 '+(x.people?(x.attempts/x.people).toFixed(2):'—')+'</div></div>').join('');}catch(e){el.textContent='取得できませんでした';}}
+async function backupNow318(){const el=document.getElementById('backup318');try{const r=await fetch('/api/admin/backup318',{method:'POST',headers:auth()});const d=await r.json();el.textContent=r.ok?'保存済み：'+d.key:(d.error||'保存失敗');}catch(e){el.textContent='保存失敗';}}
 async function loadAudit317(before){const el=document.getElementById('audit317');el.textContent='取得中…';try{const r=await fetch('/api/admin/audit317?before='+Number(before||0),{headers:auth(),cache:'no-store'});if(!r.ok)throw Error('取得失敗');const d=await r.json();const rows=d.rows||[];auditBefore317=rows.length?rows[rows.length-1].id:0;el.innerHTML=rows.map(x=>'<div class="card"><b>'+esc(x.actor)+'</b><div class="sub">'+esc(new Date(x.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}))+'</div><div style="overflow-wrap:anywhere">'+esc(x.method+' '+x.path)+' / HTTP '+Number(x.http_status)+'</div></div>').join('')||'記録なし';}catch(e){el.textContent='取得できませんでした';}}
 let graduateData=null;
 async function loadGraduates(){
@@ -7494,7 +7518,8 @@ async function loadTraineeRecordDetail(id){
       '</div>';
    }).join(''):'<div class="empty">履歴はまだありません。</div>');
 
- view.innerHTML=summaryHtml+attentionHtml+memoHtml+historyHtml;
+ const handoffHistory='<details class="card"><summary>引き継ぎメモ更新履歴（最新30件）</summary>'+((d.handoff_history||[]).map(x=>'<div style="padding:8px;border-bottom:1px solid #ddd"><b>'+esc(x.actor)+'</b><div class="sub">'+esc(new Date(x.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}))+'</div><div style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(x.memo||'（メモを消去）')+'</div></div>').join('')||'<div class="empty">更新履歴なし</div>')+'</details>';
+ view.innerHTML=summaryHtml+attentionHtml+memoHtml+handoffHistory+historyHtml;
 }
 
 async function saveTraineeHandoffMemo(id){
@@ -9548,6 +9573,8 @@ async function handle(request, env, ctx) {
    return json(Array.isArray(q?.results)?q.results:[]);
  }
 
+ if(path==='/api/admin/stats318' && method==='GET'){const start=url.searchParams.get('start')||'2000-01-01',end=url.searchParams.get('end')||'2100-01-01';if(!/^\d{4}-\d{2}-\d{2}$/.test(start)||!/^\d{4}-\d{2}-\d{2}$/.test(end)||start>=end)return json({error:'invalid dates'},400);return json(await stats318(env,start,end));}
+ if(path==='/api/admin/backup318' && method==='POST'){if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);try{return json({key:await backup318(env,true)});}catch(e){return json({error:String(e)},503);}}
  if(path==='/api/admin/audit317' && method==='GET'){
    if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
    await ensureAudit317(env);const before=Number(url.searchParams.get('before')||0);
@@ -10436,14 +10463,23 @@ async function handle(request, env, ctx) {
      return {training_id:trainingId,title:String(program.title||"研修"),state};
    });
 
-   return json({ok:true,profile,history,stats,cycle_info,requirements});
+   await ensureHandoff3171(env);
+   const handoff_history=(await env.DB.prepare("SELECT actor,at,memo FROM handoff_history3171 WHERE profile_id=? ORDER BY id DESC LIMIT 30").bind(id).all()).results||[];
+   return json({ok:true,profile,history,stats,cycle_info,requirements,handoff_history});
  }
  let traineeHandoffMatch=path.match(/^\/api\/admin\/trainee-records\/(\d+)\/handoff$/);
  if(traineeHandoffMatch && method==="PATCH"){
    await ensureTraineeProfiles(env);
    const b=await request.json().catch(()=>({}));const memo=String(b.memo||"").trim().slice(0,5000);
-   const r=await env.DB.prepare("UPDATE trainee_profiles SET handoff_memo=? WHERE id=?").bind(memo,Number(traineeHandoffMatch[1])).run();
-   if(Number(r.meta?.changes||0)<1)return json({error:"研修生が見つかりません"},404);
+   const id=Number(traineeHandoffMatch[1]),actor=await getAdminAccount();
+   if(!actor)return json({error:"ログインが必要です"},401);
+   const old=await env.DB.prepare('SELECT handoff_memo FROM trainee_profiles WHERE id=?').bind(id).first();
+   if(!old)return json({error:"研修生が見つかりません"},404);
+   await ensureHandoff3171(env);
+   if(String(old.handoff_memo||'')!==memo)await env.DB.batch([
+     env.DB.prepare('UPDATE trainee_profiles SET handoff_memo=? WHERE id=?').bind(memo,id),
+     env.DB.prepare('INSERT INTO handoff_history3171(profile_id,actor,at,memo) VALUES(?,?,?,?)').bind(id,String(actor.display_name||actor.name||actor.username||'教官')+' (#'+actor.id+')',new Date().toISOString(),memo)
+   ]);
    return json({ok:true,memo});
  }
  if(path==="/api/admin/instructor-calendar" && method==="GET"){
@@ -12027,6 +12063,27 @@ async function runTrainingReminder(env){
   return {target_date:targetDate,total:rows.length,sent,failed};
 }
 
+async function stats318(env,start,end){
+ await ensureReservationNotifications(env);await ensureTraineeProfiles(env);
+ const rows=(await env.DB.prepare("SELECT t.id,t.title,COUNT(r.id) attempts,SUM(CASE WHEN r.status='completed' THEN 1 ELSE 0 END) passed,COUNT(DISTINCT lower(trim(r.discord_id))) people FROM trainings t LEFT JOIN reservations r ON r.training_id=t.id AND r.status IN ('completed','retake') AND substr(COALESCE(NULLIF(r.completed_at,''),r.confirmed_date),1,10)>=? AND substr(COALESCE(NULLIF(r.completed_at,''),r.confirmed_date),1,10)<? GROUP BY t.id,t.title ORDER BY t.id").bind(start,end).all()).results||[];
+ const graduates=await env.DB.prepare("SELECT COUNT(*) n,AVG(CASE WHEN julianday(substr(all_completed_at,1,10))>=julianday(date(created_at,'+9 hours')) THEN julianday(substr(all_completed_at,1,10))-julianday(date(created_at,'+9 hours')) END) days FROM trainee_profiles WHERE substr(all_completed_at,1,10)>=? AND substr(all_completed_at,1,10)<?").bind(start,end).first();return {rows,graduates};
+}
+async function monthly318(env){
+ const now=new Date(Date.now()+9*3600000);if(now.getUTCDate()!==1||now.getUTCHours()<9)return;
+ const end=now.toISOString().slice(0,7)+'-01',start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()-1,1)).toISOString().slice(0,10),hook=env.DISCORD_TRAINING_WEBHOOK_URL;if(!hook)return;
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS monthly318(month TEXT PRIMARY KEY,sent_at TEXT)').run();
+ if(await env.DB.prepare('SELECT 1 FROM monthly318 WHERE month=?').bind(start).first())return;
+ const d=await stats318(env,start,end),attempts=d.rows.reduce((a,b)=>a+Number(b.attempts||0),0),passed=d.rows.reduce((a,b)=>a+Number(b.passed||0),0);
+ const content='LOMITA POLICE 月間研修活動報告 '+start.slice(0,7)+'\n受講件数：'+attempts+'\n修了件数：'+passed+'\n全研修修了者：'+d.graduates.n+'名\n平均修了日数：'+(d.graduates.days==null?'集計なし':Number(d.graduates.days).toFixed(1)+'日');
+ const r=await fetch(hook,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({content,allowed_mentions:{parse:[]}})});if(!r.ok)throw Error('monthly report HTTP '+r.status);await env.DB.prepare('INSERT OR IGNORE INTO monthly318 VALUES(?,?)').bind(start,new Date().toISOString()).run();
+}
+async function backup318(env,manual=false){
+ if(!env.BACKUPS)throw Error('BACKUPS R2 binding required');
+ const day=jstTodayYmd(),key='training/'+day+(manual?'-'+Date.now():'')+'.json';if(!manual&&await env.BACKUPS.head(key))return key;
+ const tables=(await env.DB.prepare("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND sql IS NOT NULL").all()).results||[];
+ const data={version:APP_VERSION,created_at:new Date().toISOString(),tables:[]};for(const t of tables){const name='"'+t.name.replaceAll('"','""')+'"';const rows=(await env.DB.prepare('SELECT * FROM '+name).all()).results||[];data.tables.push({...t,rows});}await env.BACKUPS.put(key,JSON.stringify(data),{httpMetadata:{contentType:'application/json'}});return key;
+}
+
 async function scheduled(event,env,ctx){
   const cron=String(event?.cron||"");
   const task=(async()=>{
@@ -12037,7 +12094,10 @@ async function scheduled(event,env,ctx){
     }
 
     // 1時間ごと：既存の定期処理
+    try{await monthly318(env);}catch(e){console.error("monthly report failed",String(e));}
+    if(env.BACKUPS)try{await backup318(env);}catch(e){console.error("backup failed",String(e));}
     try{await runTrainingDeadlineNotices(env);}catch(e){console.error("deadline notices failed",e);}
+    try{await runStalledTraining3171(env);}catch(e){console.error("stalled notices failed",e);}
     await resetExpiredTrainingCycles(env);
     await runTrainingReminder(env);
     await runSameDayReminder(env);
