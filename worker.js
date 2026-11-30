@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.8";
+const APP_VERSION="3.16.9";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "研修生一覧のデザイン刷新、期限別絞り込み、並べ替えを追加"
+  "研修期限の7日前・3日前・1日前・当日のDiscord自動通知を追加"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -1522,6 +1522,56 @@ async function getTraineeCycleInfo(env,profile){
   };
 }
 
+// Deadline notifications use the existing training channel, not the update channel.
+async function queueTrainingDeadlineNotice(env,profile,info,stage){
+  if(!info.started || info.all_completed || !info.deadline_date)return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS training_deadline_notices(
+    profile_id INTEGER NOT NULL, cycle_date TEXT NOT NULL, deadline_date TEXT NOT NULL,
+    stage INTEGER NOT NULL, player_name TEXT NOT NULL, completed INTEGER NOT NULL,
+    total INTEGER NOT NULL, sent_at TEXT, PRIMARY KEY(profile_id,cycle_date,deadline_date,stage)
+  )`).run();
+  await env.DB.prepare(`INSERT OR IGNORE INTO training_deadline_notices
+    (profile_id,cycle_date,deadline_date,stage,player_name,completed,total) VALUES(?,?,?,?,?,?,?)`)
+    .bind(Number(profile.id),info.start_date,info.deadline_date,stage,String(profile.player_name||'研修生'),Number(info.completed||0),Number(info.total||0)).run();
+}
+async function runTrainingDeadlineNotices(env){
+  const webhook=String(env.DISCORD_TRAINING_WEBHOOK_URL||'').trim();
+  if(!webhook)return;
+  await ensureTraineeProfiles(env);
+  const hour=new Date(Date.now()+9*3600000).getUTCHours();
+  const profiles=(await env.DB.prepare('SELECT id,player_name,login_name,discord_id FROM trainee_profiles ORDER BY id').all()).results||[];
+  for(const p of profiles){
+    try{
+      const c=await getTraineeCycleInfo(env,p);
+      if(!c.started||c.all_completed||c.days_remaining==null)continue;
+      const d=Number(c.days_remaining);
+      if(d<=0 || (hour>=9 && [7,3,1].includes(d)))await queueTrainingDeadlineNotice(env,p,c,d<=0?0:d);
+    }catch(e){console.error('deadline notice queue failed',p.id,e);}
+  }
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS training_deadline_notices(
+    profile_id INTEGER NOT NULL, cycle_date TEXT NOT NULL, deadline_date TEXT NOT NULL,
+    stage INTEGER NOT NULL, player_name TEXT NOT NULL, completed INTEGER NOT NULL,
+    total INTEGER NOT NULL, sent_at TEXT, PRIMARY KEY(profile_id,cycle_date,deadline_date,stage)
+  )`).run();
+  const pending=(await env.DB.prepare('SELECT * FROM training_deadline_notices WHERE sent_at IS NULL ORDER BY stage,deadline_date LIMIT 30').all()).results||[];
+  for(const n of pending){
+    try{
+      const p=profiles.find(p=>Number(p.id)===Number(n.profile_id));
+      const c=p?await getTraineeCycleInfo(env,p):null;
+      const valid=c&&c.started&&!c.all_completed&&c.start_date===n.cycle_date&&c.deadline_date===n.deadline_date&&(n.stage===0?c.days_remaining<=0:c.days_remaining===n.stage);
+      // An already archived expired cycle still needs its final notice.
+      const archived=n.stage===0&&p&&!valid&&await env.DB.prepare('SELECT id FROM training_cycle_resets WHERE profile_id=? AND cycle_started_at=? AND deadline_date=? LIMIT 1').bind(n.profile_id,n.cycle_date,n.deadline_date).first();
+      const mark=async(value)=>env.DB.prepare('UPDATE training_deadline_notices SET sent_at=? WHERE profile_id=? AND cycle_date=? AND deadline_date=? AND stage=?').bind(value,n.profile_id,n.cycle_date,n.deadline_date,n.stage).run();
+      if(!valid&&!archived){await mark('cancelled');continue;}
+      const role=String(env.DISCORD_TRAINING_ROLE_ID||'').trim(), mention=/^\d{15,25}$/.test(role);
+      const completed=valid?c.completed:n.completed,total=valid?c.total:n.total;
+      const body={username:'LOMITA POLICE 研修管理',content:mention?'<@&'+role+'>':undefined,allowed_mentions:{parse:[],roles:mention?[role]:[]},embeds:[{title:n.stage===0?'🚨 研修期限到達通知':'⚠️ 研修期限接近通知',color:n.stage===0?15158332:16705372,fields:[{name:'研修生',value:String(n.player_name).slice(0,200)},{name:'研修進捗',value:completed+' / '+total+'（'+(total?Math.round(completed/total*100):0)+'%）'},{name:'研修期限',value:n.deadline_date},{name:'残り日数',value:n.stage===0?'0日（期限到達）':n.stage+'日'}],description:n.stage===0?(archived||c.days_remaining<0?'研修期限を超過しました。対応をご確認ください。':'本日が研修期限の最終日です。対応をご確認ください。'):'担当教官は受講状況の確認をお願いします。',footer:{text:'LOMITA POLICE TRAINING'}}]};
+      const r=await fetch(webhook,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      if(r.ok)await mark(new Date().toISOString());else if(r.status===429)break;
+    }catch(e){console.error('deadline notice delivery failed',n.profile_id,e);}
+  }
+}
+
 async function resetOneExpiredTrainingCycle(env,profile){
   const info=await getTraineeCycleInfo(env,profile);
   if(!info.started || info.all_completed || !info.expired)return {reset:false,info};
@@ -1575,6 +1625,7 @@ async function resetOneExpiredTrainingCycle(env,profile){
   ).run();
 
   const resetId=Number(inserted?.meta?.last_row_id||0);
+  try{await queueTrainingDeadlineNotice(env,profile,info,0);}catch(e){console.error("deadline queue before reset failed",e);}
 
   for(const r of rows){
     await env.DB.prepare(`
@@ -11974,6 +12025,7 @@ async function scheduled(event,env,ctx){
     }
 
     // 1時間ごと：既存の定期処理
+    try{await runTrainingDeadlineNotices(env);}catch(e){console.error("deadline notices failed",e);}
     await resetExpiredTrainingCycles(env);
     await runTrainingReminder(env);
     await runSameDayReminder(env);
