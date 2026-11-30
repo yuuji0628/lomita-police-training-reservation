@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.6";
+const APP_VERSION="3.16.7";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "研修生ポータルのデザインを刷新し、進捗バー・予約情報・コンパクトなメニューを追加"
+  "研修生画面の管理者専用項目の誤表示、研修期限文言、ヘッダーと進捗表示を修正"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -4175,7 +4175,9 @@ textarea{min-height:90px}
 /* 3.16.6 trainee portal only */
 #traineeApp .header{background:#102b46!important;border-radius:14px!important;padding:14px!important;color:white!important}
 #traineeApp .header .brand{color:white!important;font-size:22px!important}
-#traineeApp .header .badge{color:#e5c66d!important}
+#traineeApp .header .badge{color:#102b46!important;background:#e5c66d!important;text-shadow:none!important;opacity:1!important}
+#traineeApp .portalProgress,#traineeApp .portalLedger{margin:4px 0!important}
+#traineeApp .portalProgress #trainingLimitNotice{margin:8px 0 0!important;padding:8px!important;box-shadow:none!important}
 #traineeApp .currentTimeBar{display:none!important}
 #traineeApp .compactUserRow{background:white;border:1px solid #d5dfeb;border-radius:12px;padding:12px!important;margin:8px 0!important}
 #traineeApp .compactUserName{font-size:16px!important}
@@ -4229,7 +4231,6 @@ const PUBLIC_BODY = `
     </div>
   </div>
 
-  <details class="card ownerOnly" id="instructorDiscordPanel" style="margin:12px 0;padding:15px;display:none"><summary>👮 教官のDiscord連携</summary><p class="sub">教官を選び、DiscordユーザーIDを登録します。解除する場合は空欄で保存してください。教官用URL：/instructor</p><select id="linkInstructorId"></select><input id="linkInstructorDiscord" placeholder="DiscordユーザーID（数字）" inputmode="numeric"><button class="btn small" type="button" onclick="saveInstructorDiscord()">連携を保存</button><button class="btn small" type="button" onclick="loadInstructorDiscordLinks()">一覧更新</button><div id="instructorLinkMessage"></div></details>
  <div class="currentTimeBar">
   <div class="currentTimeLabel">JST</div>
   <div>
@@ -4316,7 +4317,7 @@ const PUBLIC_BODY = `
     <div id="myHistory" style="margin-top:8px"></div>
   </div>
 </div>
-    <div id="msg"></div><div class="card ownerOnly" style="margin-bottom:12px"><div class="title">教官アカウント管理</div><div class="sub">退職者は「削除」で即時ログアウト。ほかの管理者のパスワードは変更不要です。</div><div id="adminAccountsList"></div><div class="field"><label>新規ログインID</label><input id="newAdminUsername" placeholder="例: officer01"></div><div class="field"><label>表示名</label><input id="newAdminName" placeholder="例: 研修担当A"></div><div class="field"><label>初期パスワード（12文字以上）</label><input id="newAdminPassword" type="password"></div><div class="notice">追加するアカウントの権限は一般管理者のみです。</div><button class="btn small" onclick="createAdminAccount()">管理者を追加</button><div id="adminAccountsMessage"></div></div>
+    <div id="msg"></div>
     <div class="section">次に受ける研修・予約状況</div>
     <div id="list"><div class="empty">読み込み中...</div></div>
   </div>
@@ -4752,7 +4753,7 @@ function renderTrainingLimitNotice(cycle){
    (Number.isFinite(left)
      ?'残り <b>'+Math.max(0,left)+'日</b>。'
      :'')+
-   '30日以内に全研修を修了してください。期限超過で進捗がリセットされます。';
+   '表示された期限までに全研修を修了してください。期限超過で進捗がリセットされます。';
 }
 
 
@@ -4767,6 +4768,8 @@ async function loadProgress(){
      el.innerHTML='<div class="notice error">'+esc(d.error||'進捗を取得できませんでした')+'</div>';
      return;
    }
+   const limitNotice=document.getElementById('trainingLimitNotice');
+   if(el.contains(limitNotice))el.after(limitNotice);
    renderTrainingLimitNotice(d.cycle||{});
    document.getElementById('trainingLimitNotice').hidden=!!d.all_completed;
    const rows=Array.isArray(d.programs)?d.programs:[];
@@ -4844,6 +4847,8 @@ async function loadProgress(){
       '</div>'+
     '</div></details>'+
     (d.all_completed?'<div class="card finishedTrainingCard"><div class="finishedTrainingCheck">✓</div><div><div style="font-weight:1000;color:#0c2748">すべての研修が完了しています</div><div class="sub">お疲れさまでした。引き続き、日々の業務に励んでください。</div></div></div>':'');
+   const progressCard=el.querySelector('.portalProgress');
+   if(progressCard && limitNotice)progressCard.appendChild(limitNotice);
    if(d.all_completed){
      document.getElementById('completionCertBtn')?.addEventListener('click',()=>openCompletionCertificate(completionName,completionDate,rows.length));
    }
@@ -9199,7 +9204,7 @@ async function handle(request, env, ctx) {
    const im=(request.headers.get('cookie')||'').match(/(?:^|;\s*)lomita_instructor=([a-f0-9]{64})/);if(im){await ensureInstructorDiscord(env);await env.DB.prepare('DELETE FROM instructor_sessions WHERE token_hash=?').bind(await adminDigest(im[1])).run();}
    const headers=new Headers({'content-type':'application/json'});headers.append('set-cookie',adminCookie('',0));headers.append('set-cookie',instructorCookie('',0));return new Response(JSON.stringify({ok:true}),{headers});
  }
- const ownerOnlyRoute=/^\/api\/admin\/(?:maintenance|github(?:\/|$)|training-policy|discord-training-webhook(?:\/|$)|discord-bot(?:\/|$)|surveys(?:\/|$)|training-cycle-reset(?:\/|$)|expired-pending(?:\/|$)|orientation-announcement(?:\/|$)|pending-approval-announcement(?:\/|$)|discord-reminder[^/]*(?:\/|$)|instructors(?:\/|$)|instructor-availability\/(?:remind|missing)(?:\/|$))/;
+ const ownerOnlyRoute=/^\/api\/admin\/(?:accounts(?:\/|$)|maintenance|github(?:\/|$)|training-policy|discord-training-webhook(?:\/|$)|discord-bot(?:\/|$)|surveys(?:\/|$)|training-cycle-reset(?:\/|$)|expired-pending(?:\/|$)|orientation-announcement(?:\/|$)|pending-approval-announcement(?:\/|$)|discord-reminder[^/]*(?:\/|$)|instructors(?:\/|$)|instructor-availability\/(?:remind|missing)(?:\/|$))/;
  if(ownerOnlyRoute.test(path) && !(path==='/api/admin/instructors' && method==='GET') && !(await isOwnerAdmin()))return json({error:'forbidden'},403);
  if(path==="/api/admin/accounts" && method==="GET"){
    if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
