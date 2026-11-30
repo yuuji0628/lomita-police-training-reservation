@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.7";
+const APP_VERSION="3.16.8";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "研修生画面の管理者専用項目の誤表示、研修期限文言、ヘッダーと進捗表示を修正"
+  "研修生一覧のデザイン刷新、期限別絞り込み、並べ替えを追加"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -4198,6 +4198,22 @@ textarea{min-height:90px}
 #traineeApp #list .bookingBtn{width:100%;min-height:44px}
 #traineeApp .portalReservation{background:#edf6f1;color:#185b42;border-radius:8px;padding:10px;margin-top:8px;font-size:13px;line-height:1.6}
 
+
+#traineeSection .traineeCounts168{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+#traineeSection .traineeCounts168>div{background:white;border:1px solid #d7e0eb;border-radius:12px;padding:10px 3px;text-align:center;color:#102b46}
+#traineeSection .traineeCounts168 b{display:block;font-size:23px}#traineeSection .traineeCounts168 span{font-size:11px}#traineeSection .traineeCounts168 .urgent{color:#956600}#traineeSection .traineeCounts168 .expired{color:#a7372d}
+#traineeSection .traineeControls168{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}#traineeSection .traineeControls168 select{width:100%;min-width:0;font-size:13px}
+#traineeSection .traineeCard{padding:13px!important;border-left:1px solid #d7e0eb!important;border-radius:14px!important;margin:10px 0!important}
+#traineeSection .traineeCompactHead{grid-template-columns:38px minmax(0,1fr) auto!important;gap:9px!important}
+#traineeSection .traineeCompactAvatar{width:38px!important;height:38px!important;font-size:17px!important}
+#traineeSection .traineeCompactName{font-size:16px!important;white-space:normal!important;overflow-wrap:anywhere}
+#traineeSection .traineeCompactId{font-size:11px!important}#traineeSection .traineeCompactProgress b{font-size:16px!important}#traineeSection .traineeCompactPct{font-size:12px!important}
+#traineeSection .traineeCompactSub{margin-top:10px!important;align-items:start!important;gap:8px!important}
+#traineeSection .traineeCompactNext{background:#f4f6f9;padding:8px;border-radius:8px;font-size:12px!important;white-space:normal!important;color:#102b46!important;line-height:1.5}
+#traineeSection .traineeCompactNext small{display:block;color:#64748b;font-size:10px}
+#traineeSection .traineeCompactDeadline{font-size:12px!important;padding:5px 0}#traineeSection .traineeCompactBar{height:8px!important;margin:9px 0!important}#traineeSection .traineeCompactBar .fill{height:100%!important;background:#315a82!important;display:block!important}
+#traineeSection .traineeCompactStatuses span{font-size:10px!important;padding:3px 6px!important}
+#traineeSection .traineeCompactDetails summary{font-size:13px!important;min-height:36px!important;padding:9px!important}
 </style></head><body>${body}<script>${script}</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8"}});
 
 
@@ -5390,9 +5406,9 @@ const ADMIN_BODY = `
  </div>
 
  <div id="traineeSection" style="display:none">
-   <div class="section">研修生一覧・TRAINEE STATUS</div>
+   <div class="section">研修生管理・TRAINEE MANAGEMENT</div><div id="traineeCounts168" class="traineeCounts168"></div>
    <div class="card"><input id="traineeSearch" placeholder="名前・Discord ID・所属で検索"></div>
-   <div id="traineeDashboardFilterBar" class="adminDashboardFilter" style="display:none"><span id="traineeDashboardFilterLabel"></span><button class="btn small" type="button" onclick="clearDashboardTraineeFilter()">絞り込み解除</button></div>
+   <div class="traineeControls168"><select id="traineeFilter168" aria-label="状態"><option value="all">すべて</option><option value="active">研修中</option><option value="urgent">期限間近</option><option value="expired">期限到達・超過</option><option value="done">修了済</option></select><select id="traineeSort168" aria-label="並べ替え"><option value="deadline">期限順</option><option value="progress">進捗順</option><option value="created">登録日順（新しい順）</option></select></div><div id="traineeDashboardFilterBar" class="adminDashboardFilter" style="display:none"><span id="traineeDashboardFilterLabel"></span><button class="btn small" type="button" onclick="clearDashboardTraineeFilter()">絞り込み解除</button></div>
    <div id="traineeList"><div class="empty">研修生情報を読み込んでいます...</div></div>
  </div>
 </div><div class="footerNav"><a href="/">トップ</a><a class="active" href="/admin">管理画面</a></div></div>
@@ -7558,13 +7574,22 @@ function compactDeadlineHtml(cycle){
  if(c.all_completed)return '<span class="traineeCompactDeadline done">修了</span>';
  if(!c.started)return '<span class="traineeCompactDeadline">開始前</span>';
  const left=Number(c.days_remaining);
- if(c.expired || (Number.isFinite(left) && left<0)){
-   return '<span class="traineeCompactDeadline expired">期限超過</span>';
+ if(c.expired || (Number.isFinite(left) && left<=0)){
+   return '<span class="traineeCompactDeadline expired">'+(left===0&&!c.expired?'期限到達':'期限超過')+'</span>';
  }
  return '<span class="traineeCompactDeadline '+(Number.isFinite(left)&&left<=7?'urgent':'')+'">残り '+(Number.isFinite(left)?Math.max(0,left):'-')+'日</span>';
 }
 
+function traineeState168(x){
+ const c=x.training_cycle||{}; if(x.all_completed||c.all_completed)return 'done';
+ if(c.expired||(c.started&&c.days_remaining!=null&&Number(c.days_remaining)<=0))return 'expired';
+ if(c.started&&c.days_remaining!=null&&Number(c.days_remaining)<=7)return 'urgent'; return 'active';
+}
 function renderTrainees(){
+ const counts=document.getElementById('traineeCounts168');
+ if(counts)counts.innerHTML=[['active','研修中'],['urgent','期限間近'],['expired','期限到達']].map(([k,l])=>'<div class="'+k+'"><b>'+traineeRows.filter(x=>traineeState168(x)===k).length+'</b><span>'+l+'</span></div>').join('');
+ const filter=document.getElementById('traineeFilter168')?.value||'all';
+ const sort=document.getElementById('traineeSort168')?.value||'deadline';
  const q=(document.getElementById('traineeSearch')?.value||'').trim().toLowerCase();
  let rows=traineeRows.filter(x=>!q||[x.player_name,x.login_name,x.discord_id,x.affiliation].some(v=>String(v||'').toLowerCase().includes(q)));
  if(traineeDashboardFilter==='completed')rows=rows.filter(x=>!!x.all_completed);
@@ -7572,8 +7597,11 @@ function renderTrainees(){
  else if(traineeDashboardFilter==='retake')rows=rows.filter(x=>Number(x.retake||0)>0);
  else if(traineeDashboardFilter==='orientationPending')rows=rows.filter(x=>!x.orientation_completed);
 
+ if(filter!=='all')rows=rows.filter(x=>traineeState168(x)===filter);
  // 期限が近い順に自動整列。
  rows.sort((a,b)=>{
+   if(sort==='progress')return Number(b.progress_percent||0)-Number(a.progress_percent||0);
+   if(sort==='created')return String(b.created_at||'').localeCompare(String(a.created_at||''));
    const ac=a.training_cycle||{}, bc=b.training_cycle||{};
    const group=c=>{
      if(c.expired)return 0;
@@ -7611,12 +7639,12 @@ function renderTrainees(){
        '<div class="traineeCompactAvatar">'+esc((x.player_name||'?').slice(0,1))+'</div>'+
        '<div style="min-width:0">'+
          '<div class="traineeCompactName">'+esc(x.player_name||'名前未登録')+'</div>'+
-         '<div class="traineeCompactId">discord:'+esc(x.discord_id||x.login_name||'-')+'</div>'+
+         '<div class="traineeCompactId">研修生</div>'+
        '</div>'+
        '<div class="traineeCompactProgress"><b>'+done+'/'+total+'</b><span class="traineeCompactPct">'+pct+'%</span></div>'+
      '</div>'+
      '<div class="traineeCompactSub">'+
-       '<div class="traineeCompactNext">次の研修：'+esc(next)+'</div>'+
+       '<div class="traineeCompactNext"><small>次回受講研修</small>'+esc(next)+'</div>'+
        compactDeadlineHtml(x.training_cycle)+
      '</div>'+
      '<div class="bar traineeCompactBar"><div class="fill" style="width:'+pct+'%"></div></div>'+
@@ -7630,6 +7658,7 @@ function renderTrainees(){
      '<details class="traineeAdminDetails traineeCompactDetails">'+
        '<summary>詳細・管理</summary>'+
        '<div class="traineeAdminDetailsBody traineeCompactDetailsBody">'+
+         '<div class="sub">Discord ID：'+esc(x.discord_id||x.login_name||'-')+'</div>'+
          '<div class="orientationActionCard '+(x.orientation_completed?'done':'')+'">'+
            '<div class="orientationActionHead">'+
              '<div class="orientationActionTitle">オリエンテーション</div>'+
@@ -8453,6 +8482,8 @@ function updateFileInfo(){
 }
 document.getElementById('trainingSaveBtn')?.addEventListener('click',saveTraining);
 document.getElementById('traineeSearch')?.addEventListener('input',renderTrainees);
+document.getElementById('traineeFilter168')?.addEventListener('change',renderTrainees);
+document.getElementById('traineeSort168')?.addEventListener('change',renderTrainees);
 document.getElementById('createProgramBtn')?.addEventListener('click',createProgram);
 document.getElementById('createInstructorBtn')?.addEventListener('click',createInstructor);
 document.getElementById('saveAvailabilityBtn')?.addEventListener('click',saveInstructorAvailability);
