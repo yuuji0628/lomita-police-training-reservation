@@ -39,15 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.3";
+const APP_VERSION="3.16.5";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "管理ダッシュボードと操作メニューのデザインを刷新",
-  "研修業務と登録・管理を分類し、時計・予約一覧をコンパクト化"
+  "管理ダッシュボードを廃止し、全研修修了者一覧・統計を追加"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -135,7 +134,7 @@ async function instructorSession(request,env){
  if(!m)return null;
  return await env.DB.prepare('SELECT i.id,i.name,i.instructor_rank,i.discord_user_id FROM instructor_sessions s JOIN instructors i ON i.id=s.instructor_id WHERE s.token_hash=? AND s.expires_at>? AND i.discord_user_id IS NOT NULL AND length(trim(i.discord_user_id))>0 AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1').bind(await adminDigest(m[1]),Date.now()).first();
 }
-function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.16.2</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
+function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v${APP_VERSION}</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){const r=await fetch('/api/instructor/me');const d=await r.json();const el=document.getElementById('body');if(!r.ok){el.textContent='教官として未連携です。管理者にDiscord IDの登録を依頼してください。';return;}el.innerHTML='<h3>'+esc(d.name)+'（'+esc(d.rank)+'）</h3><h4>担当研修・予約</h4>'+(d.reservations.length?d.reservations.map(x=>'<div class="card"><b>'+esc(x.title)+'</b><p>'+esc(x.confirmed_date)+' '+esc(x.confirmed_time)+' / '+esc(x.player_name)+'</p><small>状態：'+esc(x.status)+'</small></div>').join(''):'担当研修はありません。');}
 async function logout(){await fetch('/api/instructor/logout',{method:'POST'});location.href='/instructor';}load();</script></html>`}
@@ -4155,6 +4154,16 @@ textarea{min-height:90px}
 #adminView .dashboard163 .adminDashTile .num{font-size:24px!important;margin-top:3px!important}
 #adminView .dashboard163 .adminDashTile .hint{display:none}
 #adminView .dashboard163 svg,#adminView .dashMenu163 svg{width:17px;height:17px;flex:none;color:#315a82}
+/* v3.16.4: override legacy dashboard sizing */
+#adminView .dashboard163 .adminCommandHead{display:grid!important;grid-template-columns:minmax(0,1fr) auto!important;align-items:center!important;gap:5px 8px!important}
+#adminView .dashboard163 .adminCommandTitle{min-width:0!important;line-height:1.3!important}
+#adminView .dashboard163 .adminCommandHead .btn{grid-column:2;justify-self:end;width:auto!important;min-width:44px!important;height:32px!important;min-height:32px!important;font-size:11px!important}
+#adminView .dashboard163 .adminDashGrid{grid-template-columns:repeat(3,minmax(0,1fr))!important;width:100%!important}
+#adminView .dashboard163 .adminDashTile{height:auto!important;min-height:64px!important;width:100%!important;overflow:visible!important;gap:3px!important;justify-content:center!important;align-items:center!important}
+#adminView .dashboard163 .adminDashTile .label{display:flex!important;visibility:visible!important;opacity:1!important;justify-content:center!important;flex-shrink:0!important;height:auto!important;min-height:15px!important;line-height:1.35!important;overflow:visible!important;color:#53677e!important;font-size:11px!important}
+#adminView .dashboard163 .adminDashTile .label svg{width:13px;height:13px}
+#adminView .dashboard163 .adminDashTile .num{flex-shrink:0!important;line-height:1.1!important;margin:0!important}
+@media(max-width:360px){#adminView .dashboard163 .adminDashTile .label svg{display:none}}
 #adminView .dashMenu163{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px!important;margin:8px 0 12px!important}
 #adminView .dashGroup163{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:11px;font-weight:900;color:#53677e;margin-top:5px}
 #adminView .dashGroup163:after{content:'';height:1px;background:#d5dfeb;flex:1}
@@ -5137,43 +5146,6 @@ const ADMIN_BODY = `
   </details>
  </details>
 
- <div class="adminCommand dashboard163">
-   <div class="adminCommandHead">
-     <div class="adminCommandTitle">研修管理ダッシュボード</div>
-     <div class="dashClock163"><div><span id="adminCurrentTime">--:--:--</span> JST</div><div id="adminCurrentDate">----/--/--</div></div>
-     <button class="btn small" type="button" onclick="refreshAdminNow()" aria-label="管理状況を更新">更新</button>
-   </div>
-   <div class="adminDashGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
-     <button class="adminDashTile compact" style="padding:14px 10px;border-radius:16px;background:#fff;border:1px solid #d9e1ea;box-shadow:0 3px 10px rgba(13,45,82,.05)" type="button" onclick="openDashboardReservations('today')">
-       <div class="label" style="font-size:12px;font-weight:900"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18"/></svg>今日の研修</div><div id="dashToday" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.65;margin-top:3px">今日の予約</div>
-     </button>
-     <button class="adminDashTile compact alert" style="padding:14px 10px;border-radius:16px;background:#fff9e8;border:1px solid #e7c66d;box-shadow:0 3px 10px rgba(140,104,10,.05)" type="button" onclick="openDashboardReservations('pending')">
-       <div class="label" style="font-size:12px;font-weight:900"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 7v5l3 2"/></svg>承認待ち</div><div id="dashPending" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.7;margin-top:3px">確認が必要</div>
-     </button>
-     <button class="adminDashTile compact alert" style="padding:14px 10px;border-radius:16px;background:#fff1f0;border:1px solid #e5a4a0;box-shadow:0 3px 10px rgba(145,58,50,.05)" type="button" onclick="openDashboardReservations('overdue')">
-       <div class="label" style="font-size:12px;font-weight:900"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v16H5z M9 3h6v4H9z M8 11h8 M8 15h8"/></svg>処理待ち</div><div id="dashOverdue" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.7;margin-top:3px">開始未確認・要処理</div>
-     </button>
-   </div>
-
-   <details class="adminDashDetails" style="margin-top:10px">
-     <summary style="font-size:12px;font-weight:900;padding:8px 2px">詳細</summary>
-     <div class="adminDashDetailsBody">
-       <div class="adminMiniGrid">
-         <button class="adminMiniTile" type="button" onclick="openDashboardReservations('week')"><div class="between"><span class="name">今週の研修</span><span id="dashWeek" class="count">0</span></div></button>
-         <button class="adminMiniTile" type="button" onclick="openDashboardReservations('unassigned')"><div class="between"><span class="name">教官未決定</span><span id="dashUnassigned" class="count">0</span></div></button>
-         <button class="adminMiniTile warn" type="button" onclick="openDashboardTrainees('orientationPending')"><div class="between"><span class="name">オリエンテーション未</span><span id="dashOrientationPending" class="count">0</span></div></button>
-         <button class="adminMiniTile" type="button" onclick="openDashboardReservations('expired')"><div class="between"><span class="name">希望日時超過</span><span id="dashExpired" class="count">0</span></div></button>
-         <button class="adminMiniTile" type="button" onclick="openDashboardTrainees('all')"><div class="between"><span class="name">登録研修生</span><span id="dashTrainees" class="count">0</span></div></button>
-         <button class="adminMiniTile" type="button" onclick="openDashboardTrainees('inProgress')"><div class="between"><span class="name">研修中・未修了</span><span id="dashInProgress" class="count">0</span></div></button>
-         <button class="adminMiniTile" type="button" onclick="openDashboardTrainees('completed')"><div class="between"><span class="name">全研修修了</span><span id="dashFullCompletedMini" class="count">0</span></div></button>
-         <button class="adminMiniTile" type="button" onclick="openDashboardTrainees('retake')"><div class="between"><span class="name">再受講あり</span><span id="dashRetakeTrainees" class="count">0</span></div></button>
-       </div>
-       <span id="dashNeedsAction" style="display:none">0</span>
-       <span id="dashFullCompleted" style="display:none">0</span>
-     </div>
-   </details>
- </div>
-
  <div class="menuTabs dashMenu163">
 <div class="dashGroup163">研修業務</div>
 <button id="tabReservations" class="btn dark" type="button" onclick="showAdminSection('reservations')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v16H5z M9 3h6v4H9z M8 11h8 M8 15h8"/></svg><span>予約一覧</span></button>
@@ -5185,8 +5157,17 @@ const ADMIN_BODY = `
 <button id="tabInstructors" class="btn" type="button" onclick="showAdminSection('instructors')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M9 12l2 2 4-4"/></svg><span>教官管理</span></button>
 <button id="tabTrainees" class="btn" type="button" onclick="showAdminSection('trainees')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M2 21v-3a6 6 0 0 1 12 0v3 M16 5a3 3 0 0 1 0 6 M17 15a5 5 0 0 1 5 5"/></svg><span>研修生管理</span></button>
 <button id="tabSurveys" class="btn" type="button" onclick="showAdminSection('surveys')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v18h17 M8 17v-5 M13 17V8 M18 17V5"/></svg><span>アンケート結果</span></button>
+<button id="tabGraduates" class="btn" type="button" onclick="showAdminSection('graduates')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 8l10-5 10 5-10 5z M6 10v7l6 3 6-3v-7"/></svg><span>全研修修了者・統計</span></button>
 </div>
 
+  <div id="graduatesSection" style="display:none">
+   <div class="section">全研修修了者・統計</div>
+   <div class="card"><div class="grid2"><div class="field"><label>修了日 開始</label><input id="gradFrom" type="date" onchange="renderGraduates()"></div><div class="field"><label>修了日 終了</label><input id="gradTo" type="date" onchange="renderGraduates()"></div></div>
+   <div class="field"><label>研修生名検索</label><input id="gradSearch" oninput="renderGraduates()" placeholder="名前"></div>
+   <div class="field"><label>並べ替え</label><select id="gradSort" onchange="renderGraduates()"><option value="recent">修了日が新しい順</option><option value="short">日数が短い順</option><option value="long">日数が長い順</option></select></div>
+   <div class="row"><button class="btn small" onclick="loadGraduates()">更新</button><button class="btn small" onclick="exportGraduates()">CSV出力</button></div></div>
+   <div id="gradStats"></div><div id="gradMonths"></div><div id="gradList"></div>
+  </div>
   <div id="instructorSection" style="display:none">
    <div class="section">教官管理</div>
    <div class="card"><div class="sub">教官登録はDiscord認証から申請してください。</div><a class="btn small" href="/teacher/profile">自分の教官名を変更</a><div id="instructorMsg"></div></div>
@@ -6381,6 +6362,10 @@ function showAdminSection(section){
  const calendar=section==='calendar';
  const reservations=section==='reservations';
  const surveys=section==='surveys';
+ const graduates=section==='graduates';
+ document.getElementById('graduatesSection').style.display=graduates?'block':'none';
+ document.getElementById('tabGraduates').className='btn '+(graduates?'dark':'');
+ if(graduates)loadGraduates();
  document.getElementById('programSection').style.display=programs?'block':'none';
  document.getElementById('instructorSection').style.display=instructors?'block':'none';
  document.getElementById('traineeSection').style.display=trainees?'block':'none';
@@ -6403,6 +6388,14 @@ function showAdminSection(section){
  if(reservations)loadReservationControl();
  if(surveys)loadAdminSurveys();
 }
+let graduateData=null;
+async function loadGraduates(){
+ graduateData=null;document.getElementById('gradStats').textContent='集計中...';document.getElementById('gradMonths').textContent='';document.getElementById('gradList').textContent='';
+ try{const r=await fetch('/api/admin/graduates',{headers:auth(),cache:'no-store'});if(!r.ok)throw Error('取得失敗');graduateData=await r.json();renderGraduates()}catch(e){document.getElementById('gradStats').textContent='修了者一覧を取得できませんでした。更新してください。'}
+}
+function graduateRows(){if(!graduateData)return [];const f=document.getElementById('gradFrom').value,t=document.getElementById('gradTo').value,q=document.getElementById('gradSearch').value.trim().toLowerCase(),sort=document.getElementById('gradSort').value;return graduateData.rows.filter(x=>(!f||x.end>=f)&&(!t||x.end&&x.end<=t)&&(!q||x.name.toLowerCase().includes(q))).sort((a,b)=>sort==='short'?(a.days??Infinity)-(b.days??Infinity):sort==='long'?(b.days??-1)-(a.days??-1):b.end.localeCompare(a.end))}
+function renderGraduates(){if(!graduateData)return;const rows=graduateRows(),days=rows.map(x=>x.days).filter(Number.isFinite),avg=a=>a.length?(a.reduce((x,y)=>x+y,0)/a.length).toFixed(1):'—';const metrics=[['修了者',rows.length+'名'],['平均修了日数',avg(days)+'日'],['最短',days.length?Math.min(...days)+'日':'—'],['最長',days.length?Math.max(...days)+'日':'—']];document.getElementById('gradStats').innerHTML='<div class="card"><div class="grid2">'+metrics.map(x=>'<div style="padding:8px;border:1px solid #d5dfeb;border-radius:10px"><div class="sub">'+x[0]+'</div><b style="font-size:20px">'+x[1]+'</b></div>').join('')+'</div><div class="sub">日数集計 '+days.length+'名／日付不足等 '+(rows.length-days.length)+'名<br>全登録者に対する現在の修了率：'+(graduateData.total? (graduateData.rows.length/graduateData.total*100).toFixed(1)+'%':'—')+'（期間・検索条件に依存しません）</div></div>';const months={};for(const x of rows){if(!x.end)continue;const m=x.end.slice(0,7);(months[m]??=[]).push(x)}const max=Math.max(1,...days);document.getElementById('gradMonths').innerHTML='<div class="card"><b>月別修了者数・平均日数</b>'+Object.keys(months).sort().map(m=>{const a=months[m].map(x=>x.days).filter(Number.isFinite),v=avg(a);return '<div style="margin-top:10px">'+esc(m)+'　'+months[m].length+'名 ／ '+v+'日<div style="height:7px;background:#e4e9f0;border-radius:4px"><div style="height:7px;background:#315a82;border-radius:4px;width:'+(a.length?Number(v)/max*100:0)+'%"></div></div></div>'}).join('')+'</div>';document.getElementById('gradList').innerHTML='<div class="card"><b>全研修修了者一覧</b>'+ (rows.length?rows.map(x=>'<div style="padding:10px 0;border-bottom:1px solid #e4e9f0"><div class="between"><b>'+esc(x.name)+'</b><b>'+ (x.days===null?'—':x.days+'日')+'</b></div><div class="sub">登録 '+esc(x.start||'不明')+' → 修了 '+esc(x.end||'不明')+'</div></div>').join(''):'<div class="empty">該当者はいません</div>')+'</div>'}
+function exportGraduates(){if(!graduateData)return;const cell=v=>{let t=String(v??'');if(/^[=+@\-\t\r]/.test(t))t="'"+t;return '"'+t.replaceAll('"','""')+'"'};const csv=[['研修生名','登録日','修了日','日数'],...graduateRows().map(x=>[x.name,x.start,x.end,x.days])].map(r=>r.map(cell).join(',')).join(String.fromCharCode(13,10));const url=URL.createObjectURL(new Blob([String.fromCharCode(65279),csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='training-graduates.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function reservationPreferenceDateTime(x,pref){
  const map={
    1:[x?.preferred_date,x?.preferred_time],
@@ -9437,6 +9430,16 @@ async function handle(request, env, ctx) {
    return json(Array.isArray(q?.results)?q.results:[]);
  }
 
+ if(path==="/api/admin/graduates" && method==="GET"){
+   await ensureTraineeProfiles(env);await ensureTrainingPrograms(env);await ensureReservationNotifications(env);
+   const {results:profiles}=await env.DB.prepare("SELECT id,player_name,discord_id,login_name,date(created_at,'+9 hours') AS start_date FROM trainee_profiles").all();
+   const {results:required}=await env.DB.prepare("SELECT DISTINCT training_id FROM training_programs WHERE active=1 AND training_id IS NOT NULL").all();
+   const {results:history}=await env.DB.prepare("SELECT discord_id,training_id,status,COALESCE(NULLIF(completed_at,''),confirmed_date,'') AS end_date FROM reservations ORDER BY id DESC").all();
+   const byKey=new Map();for(const h of history||[]){const k=String(h.discord_id||'').trim().toLowerCase();if(!k)continue;if(!byKey.has(k))byKey.set(k,new Map());const m=byKey.get(k);if(!m.has(Number(h.training_id)))m.set(Number(h.training_id),h)}
+   const valid=v=>{const d=String(v||'').slice(0,10);const ms=Date.parse(d+'T00:00:00Z');return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===d?d:''};
+   const rows=[];for(const p of profiles||[]){const k=String(p.discord_id||p.login_name||p.player_name||'').trim().toLowerCase(),m=byKey.get(k);if(!required.length||!m)continue;const matches=required.map(x=>m.get(Number(x.training_id)));if(!matches.every(x=>x?.status==='completed'))continue;const dates=matches.map(x=>valid(x.end_date));const end=dates.every(Boolean)?dates.sort().at(-1):'',start=valid(p.start_date);const diff=start&&end?(Date.parse(end)-Date.parse(start))/86400000:null;rows.push({id:p.id,name:p.player_name,start,end,days:diff!==null&&diff>=0?diff:null})}
+   return json({total:profiles.length,rows});
+ }
  if(path==="/api/admin/trainees" && method==="GET"){
    await ensureTraineeProfiles(env);
    await ensureTrainingPrograms(env);
