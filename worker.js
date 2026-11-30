@@ -39,15 +39,15 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.15.0";
+const APP_VERSION="3.15.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "システム管理者と教官の2権限に整理",
-  "Discord IDで教官と認証を連携し、削除時に認証を無効化"
+  "研修履歴と教官実績ランキングを折りたたみ表示に変更",
+  "予約一覧の表示をコンパクト化"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -132,7 +132,7 @@ async function instructorSession(request,env){
  if(!m)return null;
  return await env.DB.prepare('SELECT i.id,i.name,i.instructor_rank,i.discord_user_id FROM instructor_sessions s JOIN instructors i ON i.id=s.instructor_id WHERE s.token_hash=? AND s.expires_at>? AND i.discord_user_id IS NOT NULL AND length(trim(i.discord_user_id))>0 AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1').bind(await adminDigest(m[1]),Date.now()).first();
 }
-function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.15.0</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
+function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.15.1</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){const r=await fetch('/api/instructor/me');const d=await r.json();const el=document.getElementById('body');if(!r.ok){el.textContent='教官として未連携です。管理者にDiscord IDの登録を依頼してください。';return;}el.innerHTML='<h3>'+esc(d.name)+'（'+esc(d.rank)+'）</h3><h4>担当研修・予約</h4>'+(d.reservations.length?d.reservations.map(x=>'<div class="card"><b>'+esc(x.title)+'</b><p>'+esc(x.confirmed_date)+' '+esc(x.confirmed_time)+' / '+esc(x.player_name)+'</p><small>状態：'+esc(x.status)+'</small></div>').join(''):'担当研修はありません。');}
 async function logout(){await fetch('/api/instructor/logout',{method:'POST'});location.href='/instructor';}load();</script></html>`}
@@ -4051,6 +4051,7 @@ textarea{min-height:90px}
 
 
 .completedAdminBox{margin-top:14px;background:#fff;border:1px solid #d8e0ea;border-radius:15px;padding:12px;box-shadow:0 2px 7px rgba(10,34,61,.05)}
+.historyFold>summary{cursor:pointer;list-style:none;margin-bottom:0;display:flex;align-items:center;gap:8px}.historyFold>summary::-webkit-details-marker{display:none}.historyFold>summary::before{content:"▸";color:#64748b}.historyFold[open]>summary::before{content:"▾"}.historyFold[open]>summary{margin-bottom:8px}.historyFold .completedAdminTitle{flex:1}.historyFold .completedAdminBox{margin-top:8px;padding:9px;box-shadow:none}
 .completedAdminHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}
 .completedAdminTitle{font-size:16px;font-weight:950;color:#0d223c}
 .completedAdminCount{min-width:30px;padding:5px 9px;border-radius:999px;text-align:center;background:#eef8f1;color:#187a42;border:1px solid #c6e7d2;font-size:11px;font-weight:950}
@@ -5100,7 +5101,7 @@ const ADMIN_BODY = `
  <div id="msg"></div>
  <div class="card ownerOnly" id="updateAnnouncementPanel" style="margin:12px 0;padding:15px;display:none">
   <div class="title">📢 Discord更新履歴</div>
-  <div class="sub">Version 3.15.0｜投稿は確認ボタンを押した場合のみ実行します。重複投稿は防止します。</div>
+  <div class="sub">Version 3.15.1｜投稿は確認ボタンを押した場合のみ実行します。重複投稿は防止します。</div>
   <button type="button" class="btn small" onclick="postVersionAnnouncement()">Discordへ更新履歴を投稿</button>
   <div id="updateAnnouncementResult" role="status" style="margin-top:8px"></div>
  </div>
@@ -5340,25 +5341,23 @@ const ADMIN_BODY = `
    </div>
    <div id="reservationDashboardFilterBar" class="adminDashboardFilter" style="display:none"><span id="reservationDashboardFilterLabel"></span><button class="btn small" type="button" onclick="clearDashboardReservationFilter()">絞り込み解除</button></div>
    <div id="reservationControlList"><div class="empty">予約一覧を読み込んでいます...</div></div>
-   <div class="completedAdminBox">
-     <div class="completedAdminHead"><div class="completedAdminTitle">受講済み履歴</div><div id="completedAdminCount" class="completedAdminCount">0</div></div>
+   <details id="trainingHistoryFold" class="completedAdminBox historyFold"><summary class="completedAdminTitle">研修履歴</summary>
+   <details class="completedAdminBox historyFold"><summary class="completedAdminHead"><div class="completedAdminTitle">受講済み履歴</div><div id="completedAdminCount" class="completedAdminCount">0</div></summary>
      <div id="completedAdminList"><div class="empty">受講済み履歴はありません。</div></div>
-   </div>
-   <div class="completedAdminBox" id="retakeHistoryBox">
-     <div class="completedAdminHead"><div class="completedAdminTitle">再受講履歴</div><div id="retakeAdminCount" class="completedAdminCount">0</div></div>
+   </details>
+   <details class="completedAdminBox historyFold" id="retakeHistoryBox"><summary class="completedAdminHead"><div class="completedAdminTitle">再受講履歴</div><div id="retakeAdminCount" class="completedAdminCount">0</div></summary>
      <div class="sub" style="margin-bottom:8px">現在も再受講が必要な記録だけを表示します。全研修修了済みの研修生は、過去の再受講記録が残っていても一覧・件数から除外します。</div>
      <div id="retakeAdminList"><div class="empty">再受講履歴はありません。</div></div>
-   </div>
-   <div class="completedAdminBox">
-     <div class="completedAdminHead"><div class="completedAdminTitle">希望日時超過履歴</div><div id="expiredAdminCount" class="completedAdminCount">0</div></div>
+   </details>
+   <details class="completedAdminBox historyFold"><summary class="completedAdminHead"><div class="completedAdminTitle">希望日時超過履歴</div><div id="expiredAdminCount" class="completedAdminCount">0</div></summary>
      <div class="sub" style="margin-bottom:8px">期限切れになった過去申請です。再申請後は新しい申請だけが上の予約一覧に表示されます。</div>
      <div id="expiredAdminList"><div class="empty">希望日時超過の履歴はありません。</div></div>
-   </div>
-   <div class="completedAdminBox">
-     <div class="completedAdminHead"><div class="completedAdminTitle">教官 実績ランキング</div></div>
+   </details>
+   </details>
+   <details class="completedAdminBox historyFold"><summary class="completedAdminHead"><div class="completedAdminTitle">教官 実績ランキング</div></summary>
      <div class="sub">現在＋過去履歴＋アンケートを統合して自動集計</div>
      <div id="instructorRankingList" class="instructorRanking"><div class="empty">まだ実績はありません。</div></div>
-   </div>
+   </details>
    <div class="completedAdminBox" style="display:none">
      <div class="completedAdminHead"><div class="completedAdminTitle">研修アンケート</div></div>
      <div id="surveySummary"><div class="empty">回答はまだありません。</div></div>
@@ -5607,7 +5606,7 @@ async function loadCurrentAdminRole(){
  
 }
 async function postVersionAnnouncement(){
- if(!confirm('Version 3.15.0 の更新履歴をDiscordへ投稿しますか？'))return;
+ if(!confirm('Version 3.15.1 の更新履歴をDiscordへ投稿しますか？'))return;
  const out=document.getElementById('updateAnnouncementResult');
  out.textContent='送信中…';
  try{
@@ -6321,6 +6320,11 @@ async function openDashboardReservations(filter){
  showAdminSection('reservations');
  await loadReservationControl();
 
+ if(adminReservationFilter==='expired'||adminReservationFilter==='retake'){
+   document.getElementById('trainingHistoryFold').open=true;
+   const section=adminReservationFilter==='retake'?document.getElementById('retakeHistoryBox'):document.getElementById('expiredAdminList').closest('details');
+   if(section)section.open=true;
+ }
  const targetId=adminReservationFilter==='expired'
    ?'expiredAdminList'
    :adminReservationFilter==='retake'
