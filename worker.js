@@ -13,8 +13,16 @@ async function pkSchema(env){
  "CREATE TRIGGER IF NOT EXISTS pk_instructor_delete AFTER DELETE ON instructors BEGIN DELETE FROM passkeys WHERE kind='instructor' AND account_id=OLD.id; DELETE FROM instructor_sessions WHERE instructor_id=OLD.id; END"
  ].map(s=>env.DB.prepare(s)));
 }
+async function revokeInstructorIdentity(env,discordId){
+ if(!discordId)return;await pkSchema(env);
+ await env.DB.batch([
+ env.DB.prepare("DELETE FROM passkeys WHERE discord_id=? AND NOT (kind='admin' AND account_id IN (SELECT id FROM admin_accounts WHERE role='owner'))").bind(discordId),
+ env.DB.prepare("UPDATE instructors SET discord_user_id=NULL WHERE discord_user_id=?").bind(discordId),
+ env.DB.prepare("UPDATE admin_accounts SET active=0 WHERE discord_user_id=? AND role<>'owner'").bind(discordId)
+ ]);
+}
 async function pkTicket(env,kind,token){await pkSchema(env);await env.DB.prepare('DELETE FROM passkey_enrollment WHERE expires<?').bind(Date.now()).run();await env.DB.prepare('INSERT INTO passkey_enrollment VALUES(?,?,?)').bind(await adminDigest(token),kind,Date.now()+600000).run()}
-async function pkAccount(env,kind,id){return env.DB.prepare(kind==='admin'?'SELECT id,discord_user_id FROM admin_accounts WHERE id=? AND active=1 AND discord_user_id IS NOT NULL':'SELECT id,discord_user_id FROM instructors WHERE id=? AND discord_user_id IS NOT NULL  AND length(trim(discord_user_id))>0 AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=instructors.discord_user_id)=1').bind(id).first()}
+async function pkAccount(env,kind,id){return env.DB.prepare(kind==='admin'?"SELECT id,discord_user_id FROM admin_accounts WHERE id=? AND active=1 AND discord_user_id IS NOT NULL AND (role='owner' OR (SELECT COUNT(*) FROM instructors i WHERE i.discord_user_id=admin_accounts.discord_user_id)=1)":'SELECT id,discord_user_id FROM instructors WHERE id=? AND discord_user_id IS NOT NULL  AND length(trim(discord_user_id))>0 AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=instructors.discord_user_id)=1').bind(id).first()}
 function pkDer(b){if(b[0]!==48||b[1]!==b.length-2)throw Error('signature');let p=2;const out=new Uint8Array(64);for(let i=0;i<2;i++){if(b[p++]!==2)throw Error('signature');let n=b[p++];if(!n||n>33||p+n>b.length)throw Error('signature');let v=b.slice(p,p+n);p+=n;if(v[0]&128)throw Error('signature');if(v.length===33){if(v[0]!==0)throw Error('signature');v=v.slice(1)}out.set(v,i*32+32-v.length)}if(p!==b.length)throw Error('signature');return out}
 async function pkAPI(request,env,kind,action){
  const u=new URL(request.url);if(u.protocol!=='https:'||request.headers.get('origin')!==u.origin)return json({error:'origin'},403);
@@ -28,18 +36,18 @@ async function pkAPI(request,env,kind,action){
  const row=await env.DB.prepare('SELECT * FROM passkeys WHERE credential=? AND kind=?').bind(b64url(id),kind).first();if(!row)throw Error('パスキーが登録されていません');account=await pkAccount(env,kind,row.account_id);if(!account||account.discord_user_id!==row.discord_id)throw Error('利用停止中');if((counter||row.counter)&&counter<=row.counter)throw Error('counter');const key=await crypto.subtle.importKey('spki',pkDecode(row.public_key),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);const signed=new Uint8Array(a.length+32);signed.set(a);signed.set(await pkHash(client),a.length);if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,pkDer(pkDecode(b.signature)),signed))throw Error('署名不一致');const token=adminRandomHex();const table=kind==='admin'?'admin_login_sessions':'instructor_sessions',column=kind==='admin'?'account_id':'instructor_id';const results=await env.DB.batch([env.DB.prepare('UPDATE passkeys SET counter=? WHERE credential=? AND counter=?').bind(counter,row.credential,row.counter),env.DB.prepare(`INSERT INTO ${table}(token_hash,${column},expires_at) SELECT ?,account_id,? FROM passkeys WHERE credential=? AND changes()=1`).bind(await adminDigest(token),Date.now()+DISCORD_SESSION_MS,row.credential)]);if(results[1].meta.changes!==1)throw Error('認証をやり直してください');return new Response(JSON.stringify({ok:true}),{headers:{'content-type':'application/json','cache-control':'no-store','set-cookie':kind==='admin'?adminCookie(token,DISCORD_SESSION_SECONDS):instructorCookie(token,DISCORD_SESSION_SECONDS)}});
  }catch(e){return json({error:String(e.message||'認証失敗')},400)}
 }
-function pkPage(kind){const home=kind==='admin'?'/admin':'/instructor';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${home}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><p id="msg" role="status"></p><script>
+function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.14.1";
+const APP_VERSION="3.15.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "管理メニューを整理し、メンテナンスとZIP更新を常時表示",
-  "その他の管理機能を折りたたみ表示に変更"
+  "システム管理者と教官の2権限に整理",
+  "Discord IDで教官と認証を連携し、削除時に認証を無効化"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -124,7 +132,7 @@ async function instructorSession(request,env){
  if(!m)return null;
  return await env.DB.prepare('SELECT i.id,i.name,i.instructor_rank,i.discord_user_id FROM instructor_sessions s JOIN instructors i ON i.id=s.instructor_id WHERE s.token_hash=? AND s.expires_at>? AND i.discord_user_id IS NOT NULL AND length(trim(i.discord_user_id))>0 AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1').bind(await adminDigest(m[1]),Date.now()).first();
 }
-function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.14.1</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
+function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.15.0</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){const r=await fetch('/api/instructor/me');const d=await r.json();const el=document.getElementById('body');if(!r.ok){el.textContent='教官として未連携です。管理者にDiscord IDの登録を依頼してください。';return;}el.innerHTML='<h3>'+esc(d.name)+'（'+esc(d.rank)+'）</h3><h4>担当研修・予約</h4>'+(d.reservations.length?d.reservations.map(x=>'<div class="card"><b>'+esc(x.title)+'</b><p>'+esc(x.confirmed_date)+' '+esc(x.confirmed_time)+' / '+esc(x.player_name)+'</p><small>状態：'+esc(x.status)+'</small></div>').join(''):'担当研修はありません。');}
 async function logout(){await fetch('/api/instructor/logout',{method:'POST'});location.href='/instructor';}load();</script></html>`}
@@ -165,6 +173,10 @@ async function discordLoginCallback(request,env){
    await env.DB.prepare('INSERT OR IGNORE INTO admin_accounts(username,display_name,role,salt,password_hash,active,discord_user_id) VALUES(?,?,?,?,?,0,?)').bind(username,String(profile.global_name||profile.username||'Discordユーザー').slice(0,80),role,'discord-only','disabled',String(profile.id)).run();
    account=await env.DB.prepare('SELECT * FROM admin_accounts WHERE discord_user_id=?').bind(String(profile.id)).first();
   }
+  await ensureInstructorDiscord(env);
+  const linked=await env.DB.prepare('SELECT MIN(id) id FROM instructors WHERE discord_user_id=? HAVING COUNT(*)=1').bind(String(profile.id)).first();
+  if(account.role!=='owner' && linked && !account.active){await env.DB.prepare('UPDATE admin_accounts SET active=1 WHERE id=?').bind(account.id).run();account.active=1;}
+  if(account.role!=='owner' && !linked && Number((await env.DB.prepare("SELECT COUNT(*) n FROM admin_accounts WHERE role='owner' AND active=1").first())?.n||0)>0)return redirectAdmin('/admin?discord_pending=1',{'set-cookie':clear});
   if(!account?.active){
    const ownerCount=await env.DB.prepare("SELECT COUNT(*) n FROM admin_accounts WHERE role='owner' AND active=1").first();
    if(Number(ownerCount?.n||0)===0){
@@ -198,7 +210,10 @@ async function individualAdminSession(request,env){
  if(!match)return null;
  const hash=await adminDigest(match[1]);
  const row=await env.DB.prepare(`SELECT a.id,a.username,a.display_name,a.role FROM admin_login_sessions s JOIN admin_accounts a ON a.id=s.account_id WHERE s.token_hash=? AND s.expires_at>? AND a.active=1`).bind(hash,Date.now()).first();
- return row||null;
+ if(!row||row.role==='owner')return row||null;
+ await ensureInstructorDiscord(env);await ensureDiscordAdmins(env);
+ const linked=await env.DB.prepare("SELECT MIN(i.id) id FROM instructors i JOIN admin_accounts a ON a.discord_user_id=i.discord_user_id WHERE a.id=? HAVING COUNT(*)=1").bind(row.id).first();
+ return linked?{...row,role:'instructor'}:null;
 }
 const adminCookie=(token,maxAge)=>`lomita_admin_v2=${token}; Max-Age=${maxAge}; Path=/; HttpOnly; Secure; SameSite=Strict`;
 
@@ -4244,7 +4259,7 @@ const PUBLIC_BODY = `
     <div id="myHistory" style="margin-top:8px"></div>
   </div>
 </div>
-    <div id="msg"></div><div class="card ownerOnly" style="margin-bottom:12px"><div class="title">管理者アカウント管理</div><div class="sub">退職者は「削除」で即時ログアウト。ほかの管理者のパスワードは変更不要です。</div><div id="adminAccountsList"></div><div class="field"><label>新規ログインID</label><input id="newAdminUsername" placeholder="例: officer01"></div><div class="field"><label>表示名</label><input id="newAdminName" placeholder="例: 研修担当A"></div><div class="field"><label>初期パスワード（12文字以上）</label><input id="newAdminPassword" type="password"></div><div class="notice">追加するアカウントの権限は一般管理者のみです。</div><button class="btn small" onclick="createAdminAccount()">管理者を追加</button><div id="adminAccountsMessage"></div></div>
+    <div id="msg"></div><div class="card ownerOnly" style="margin-bottom:12px"><div class="title">教官アカウント管理</div><div class="sub">退職者は「削除」で即時ログアウト。ほかの管理者のパスワードは変更不要です。</div><div id="adminAccountsList"></div><div class="field"><label>新規ログインID</label><input id="newAdminUsername" placeholder="例: officer01"></div><div class="field"><label>表示名</label><input id="newAdminName" placeholder="例: 研修担当A"></div><div class="field"><label>初期パスワード（12文字以上）</label><input id="newAdminPassword" type="password"></div><div class="notice">追加するアカウントの権限は一般管理者のみです。</div><button class="btn small" onclick="createAdminAccount()">管理者を追加</button><div id="adminAccountsMessage"></div></div>
     <div class="section">現在の研修</div>
     <div id="list"><div class="empty">読み込み中...</div></div>
   </div>
@@ -5081,20 +5096,20 @@ const ADMIN_BODY = `
  </div>
 </div>
 <div id="adminView" style="display:none"><div class="wrap">
- <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button class="btn small" onclick="openManageMenu()">⚠️ここは触らない⚠️</button> </div></div></div>
+ <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">⚠️ここは触らない⚠️</button> </div></div></div>
  <div id="msg"></div>
  <div class="card ownerOnly" id="updateAnnouncementPanel" style="margin:12px 0;padding:15px;display:none">
   <div class="title">📢 Discord更新履歴</div>
-  <div class="sub">Version 3.14.1｜投稿は確認ボタンを押した場合のみ実行します。重複投稿は防止します。</div>
+  <div class="sub">Version 3.15.0｜投稿は確認ボタンを押した場合のみ実行します。重複投稿は防止します。</div>
   <button type="button" class="btn small" onclick="postVersionAnnouncement()">Discordへ更新履歴を投稿</button>
   <div id="updateAnnouncementResult" role="status" style="margin-top:8px"></div>
  </div>
  <details class="card ownerOnly" id="adminAccountsPanel" style="margin:12px 0 16px;padding:15px;display:none">
-  <summary style="font-weight:900;cursor:pointer;font-size:16px">🔐 管理者アカウント管理</summary>
+  <summary style="font-weight:900;cursor:pointer;font-size:16px">🔐 教官アカウント管理</summary>
   <p class="sub" style="margin:12px 0">Discordで初回ログインした人は承認待ちに表示されます。削除するとログインとパスキーが無効になります。</p>
   <div id="adminAccountsList" style="margin:12px 0">読み込み中...</div>
   <button class="btn small" type="button" onclick="loadAdminAccounts()">一覧を更新</button>
-  <details style="margin-top:16px"><summary>個人IDの管理者を追加（必要な場合のみ）</summary>
+  <details style="display:none"><summary>旧個人ID登録（廃止）</summary>
    <div class="field"><label>ログインID</label><input id="newAdminUsername" placeholder="例: officer01"></div>
    <div class="field"><label>表示名</label><input id="newAdminName"></div>
    <div class="field"><label>初期パスワード（12文字以上）</label><input id="newAdminPassword" type="password"></div>
@@ -5533,7 +5548,7 @@ const ADMIN_BODY = `
 </div></div>`;
 
 const ADMIN_SCRIPT = String.raw`
-let adminPassword='', trainings=[], activeTrainingId=null, buildTimer=null, currentAdminRole='owner';
+let adminPassword='', trainings=[], activeTrainingId=null, buildTimer=null, currentAdminRole='instructor';
 const labels={pending:'承認待ち',reserved:'予約確定',completed:'受講済み',retake:'再受講',absent:'欠席',cancelled:'キャンセル',expired:'希望日時超過'};
 
 
@@ -5587,11 +5602,12 @@ async function loadCurrentAdminRole(){
  const r=await fetch('/api/admin/role');const d=await r.json().catch(()=>({}));
  currentAdminRole=d.role||'manager';
  document.querySelectorAll('.ownerOnly').forEach(el=>el.style.display=currentAdminRole==='owner'?'':'none');
- const label=document.getElementById('adminRoleLabel');if(label)label.textContent=currentAdminRole==='owner'?'システム管理者':'管理者';
+ const label=document.getElementById('adminRoleLabel');if(label)label.textContent=currentAdminRole==='owner'?'システム管理者':'教官';
  if(currentAdminRole==='owner')await loadAdminAccounts();
+ 
 }
 async function postVersionAnnouncement(){
- if(!confirm('Version 3.14.1 の更新履歴をDiscordへ投稿しますか？'))return;
+ if(!confirm('Version 3.15.0 の更新履歴をDiscordへ投稿しますか？'))return;
  const out=document.getElementById('updateAnnouncementResult');
  out.textContent='送信中…';
  try{
@@ -5612,7 +5628,7 @@ async function loadAdminAccounts(){
  const name=document.createElement('div');name.style.cssText='font-size:14px;font-weight:700';name.textContent=a.display_name;
  const state=document.createElement('div');state.style.cssText='font-size:11px;color:'+(a.active?'#187447':'#946200');state.textContent=(a.role==='owner'?'システム管理者 ／ ':'')+(a.active?'● 有効':'● 承認待ち・停止中');info.append(name,state);row.append(info);
  const button=(label,action,color)=>{const b=document.createElement('button');b.type='button';b.className='btn small';b.style.cssText='font-size:11px;padding:5px 8px;min-height:32px;white-space:nowrap;color:'+color;b.textContent=label;b.onclick=()=>changeAdminAccount(a.id,action);row.append(b)};
- if(a.role==='owner'){const lock=document.createElement('span');lock.className='sub';lock.style.fontSize='11px';lock.textContent='🔒 保護';row.append(lock)}else{if(!a.active)button('承認','enable','#187447');if(!a.discord_user_id)button('PW再設定','password','#173653');button('削除','delete','#b42318')}
+ if(a.role==='owner'){const lock=document.createElement('span');lock.className='sub';lock.style.fontSize='11px';lock.textContent='🔒 保護';row.append(lock)}else{if(!a.active)button('承認','enable','#187447');button('削除','delete','#b42318')}
  el.append(row);
  }if(!accounts.length)el.textContent='登録なし';
  }catch(e){el.textContent='管理者一覧を取得できませんでした';}
@@ -5622,9 +5638,11 @@ async function createAdminAccount(){
  const r=await fetch('/api/admin/accounts',{method:'POST',headers:auth(),body:JSON.stringify(b)});const d=await r.json();document.getElementById('adminAccountsMessage').textContent=r.ok?'追加しました':(d.error||'登録失敗');if(r.ok){document.getElementById('newAdminPassword').value='';await loadAdminAccounts()}
 }
 async function changeAdminAccount(id,action){
- if(!confirm(action==='delete'?'この管理者を削除しますか？ログインとパスキーが無効になります。':action==='disable'?'この管理者を利用停止し、ログイン中の端末もログアウトさせますか？':action==='enable'?'再有効化しますか？':'パスワードを再設定しますか？'))return;
+ if(!confirm(action==='delete'?'この教官アカウントを削除しますか？ログインとパスキーが無効になります。研修記録は保持します。':action==='disable'?'この管理者を利用停止し、ログイン中の端末もログアウトさせますか？':action==='enable'?'再有効化しますか？':'パスワードを再設定しますか？'))return;
  const password=action==='password'?prompt('新しいパスワード（12文字以上）'):null;if(action==='password'&&password===null)return;
- const r=await fetch('/api/admin/accounts/'+id+'/'+action,{method:'POST',headers:auth(),body:JSON.stringify({password})});const d=await r.json();if(!r.ok)alert(d.error||'失敗しました');await loadAdminAccounts();
+ let instructor_id=null;
+ if(action==='enable'){const rr=await fetch('/api/admin/instructors');const rows=await rr.json();if(!rr.ok)return alert('教官一覧を取得できません');const choices=rows.filter(x=>!x.discord_user_id);const choice=prompt('紐付ける既存教官の番号を入力してください：'+choices.map(x=>'\n'+x.id+'：'+x.name).join(''));if(choice===null)return;instructor_id=Number(choice);if(!choices.some(x=>x.id===instructor_id))return alert('教官番号を確認してください');}
+ const r=await fetch(id<0?'/api/admin/instructors/discord-link':'/api/admin/accounts/'+id+'/'+action,{method:'POST',headers:auth(),body:JSON.stringify(id<0?{id:-id,discord_user_id:''}:{password,instructor_id})});const d=await r.json();if(!r.ok)alert(d.error||'失敗しました');await loadAdminAccounts();
 }
 function showInitialAdminSetup(){
  document.getElementById('adminSetupArea').innerHTML='<div class="notice">初回のみ、従来の管理パスワードで最初のシステム管理者を登録します。登録後、共通パスワードではログインできません。</div><div class="field"><label>従来の管理パスワード</label><input id="legacyAdminPassword" type="password"></div><div class="field"><label>新しいログインID（英数字3文字以上）</label><input id="setupAdminUsername"></div><div class="field"><label>新しい個人パスワード（12文字以上）</label><input id="setupAdminPassword" type="password"></div><button class="btn dark" onclick="setupInitialAdmin()">初回登録</button>';
@@ -6958,6 +6976,7 @@ function renderInstructors(){
    INSTRUCTOR_RANKS.map(r=>'<option value="'+esc(r)+'" '+(r===rank?'selected':'')+'>'+esc(r)+'</option>').join('')+
    '</select></div></div><div class="row" style="margin-left:8px"><button class="btn small danger" data-delete-instructor="'+x.id+'">削除</button></div></div></div>';
  }).join('');
+ if(currentAdminRole!=='owner')document.querySelectorAll('[data-delete-instructor],[data-instructor-rank-id]').forEach(e=>e.disabled=true);
  document.querySelectorAll('[data-delete-instructor]').forEach(b=>b.addEventListener('click',()=>deleteInstructor(Number(b.dataset.deleteInstructor))));
  document.querySelectorAll('[data-instructor-rank-id]').forEach(s=>s.addEventListener('change',()=>updateInstructorRank(Number(s.dataset.instructorRankId),s.value)));
 }
@@ -8640,7 +8659,7 @@ async function handle(request, env, ctx) {
  if(path==="/api/version" && method==="GET") return json({version:APP_VERSION});
  if(path==='/admin/discord/login' && method==='GET')return discordLoginStart(request,env);
  if(path==='/admin/discord/callback' && method==='GET')return discordLoginCallback(request,env);
- const getAdminAccount=async()=>individualAdminSession(request,env);
+ const getAdminAccount=async()=>{const a=await individualAdminSession(request,env);if(a)return a;const i=await instructorSession(request,env);return i?{...i,role:'instructor'}:null};
  const getAdminRole=async()=>{const account=await getAdminAccount();return account?.role||null};
  const isAdmin=async()=>Boolean(await getAdminRole());
  const isOwnerAdmin=async()=>await getAdminRole()==="owner";
@@ -9125,7 +9144,7 @@ async function handle(request, env, ctx) {
    const b=await request.json().catch(()=>({}));
    const username=String(b.username||'').trim(),password=String(b.password||'');
    const row=await env.DB.prepare('SELECT * FROM admin_accounts WHERE username=? AND active=1').bind(username).first();
-   if(!row||!password||await adminPasswordHash(password,row.salt)!==row.password_hash)return json({error:'unauthorized'},401);
+   if(!row||row.role!=='owner'||!password||await adminPasswordHash(password,row.salt)!==row.password_hash)return json({error:'unauthorized'},401);
    const token=adminRandomHex(),expires=Date.now()+12*60*60*1000;
    await env.DB.prepare('INSERT INTO admin_login_sessions(token_hash,account_id,expires_at) VALUES(?,?,?)').bind(await adminDigest(token),row.id,expires).run();
    return new Response(JSON.stringify({ok:true,role:row.role}),{headers:{'content-type':'application/json','cache-control':'no-store','set-cookie':adminCookie(token,43200)}});
@@ -9133,15 +9152,21 @@ async function handle(request, env, ctx) {
  if(path==="/api/admin/logout" && method==="POST"){
    const match=(request.headers.get('cookie')||'').match(/(?:^|;\s*)lomita_admin_v2=([a-f0-9]{64})/);
    if(match){await ensureAdminAccounts(env);await env.DB.prepare('DELETE FROM admin_login_sessions WHERE token_hash=?').bind(await adminDigest(match[1])).run()}
-   return new Response(JSON.stringify({ok:true}),{headers:{'content-type':'application/json','set-cookie':adminCookie('',0)}});
+   const im=(request.headers.get('cookie')||'').match(/(?:^|;\s*)lomita_instructor=([a-f0-9]{64})/);if(im){await ensureInstructorDiscord(env);await env.DB.prepare('DELETE FROM instructor_sessions WHERE token_hash=?').bind(await adminDigest(im[1])).run();}
+   const headers=new Headers({'content-type':'application/json'});headers.append('set-cookie',adminCookie('',0));headers.append('set-cookie',instructorCookie('',0));return new Response(JSON.stringify({ok:true}),{headers});
  }
+ const ownerOnlyRoute=/^\/api\/admin\/(?:maintenance|github(?:\/|$)|training-policy|discord-training-webhook(?:\/|$)|discord-bot(?:\/|$)|surveys(?:\/|$)|training-cycle-reset(?:\/|$)|expired-pending(?:\/|$)|orientation-announcement(?:\/|$)|pending-approval-announcement(?:\/|$)|discord-reminder[^/]*(?:\/|$)|instructors(?:\/|$)|instructor-availability\/remind)/;
+ if(ownerOnlyRoute.test(path) && !(path==='/api/admin/instructors' && method==='GET') && !(await isOwnerAdmin()))return json({error:'forbidden'},403);
  if(path==="/api/admin/accounts" && method==="GET"){
    if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
-   const result=await env.DB.prepare('SELECT id,username,display_name,role,active,created_at,discord_user_id FROM admin_accounts ORDER BY id').all();
-   return json({accounts:result.results||[]});
+   await ensureDiscordAdmins(env);await ensureInstructorDiscord(env);
+   const result=await env.DB.prepare("SELECT a.id,a.username,a.display_name,a.role,CASE WHEN a.role='owner' THEN a.active ELSE (SELECT COUNT(*)=1 FROM instructors i WHERE i.discord_user_id=a.discord_user_id) END active,a.discord_user_id FROM admin_accounts a ORDER BY a.id").all();
+   const extra=await env.DB.prepare("SELECT -i.id id,i.name display_name,'instructor' role,1 active,i.discord_user_id FROM instructors i WHERE i.discord_user_id IS NOT NULL AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1 AND NOT EXISTS(SELECT 1 FROM admin_accounts a WHERE a.discord_user_id=i.discord_user_id)").all();
+   return json({accounts:[...(result.results||[]),...(extra.results||[])]});
  }
  if(path==="/api/admin/accounts" && method==="POST"){
    if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
+   return json({error:'Discord連携で教官を登録してください'},400);
    const b=await request.json().catch(()=>({}));const username=String(b.username||'').trim(),password=String(b.password||''),name=String(b.display_name||username).trim();
    if(!/^[a-zA-Z0-9_.-]{3,40}$/.test(username)||password.length<12||password.length>200||!name||name.length>80||b.role!=='manager')return json({error:'入力内容を確認してください（パスワード12文字以上）'},400);
    const salt=adminRandomHex(),hash=await adminPasswordHash(password,salt);
@@ -9156,6 +9181,7 @@ async function handle(request, env, ctx) {
    if(!target)return json({error:'not_found'},404);
    if(action==='delete'){
      if(id===current.id || target.role==='owner')return json({error:'システム管理者・自分自身は削除できません'},403);
+     await revokeInstructorIdentity(env,target.discord_user_id);
      await pkSchema(env);
      await env.DB.batch([
        env.DB.prepare("DELETE FROM passkey_challenges WHERE kind='admin' AND session_hash IN (SELECT token_hash FROM admin_login_sessions WHERE account_id=?)").bind(id),
@@ -9167,6 +9193,12 @@ async function handle(request, env, ctx) {
      ]);
      return json({ok:true});
    }
+   if(action==='enable' && target.role!=='owner'){
+     await ensureInstructorDiscord(env);const b=await request.json().catch(()=>({}));const instructorId=Number(b.instructor_id);
+     if(!target.discord_user_id||!Number.isSafeInteger(instructorId)||instructorId<1)return json({error:'既存教官を選択してください'},400);
+     try{const r=await env.DB.prepare('UPDATE instructors SET discord_user_id=? WHERE id=? AND (discord_user_id IS NULL OR discord_user_id=?)').bind(target.discord_user_id,instructorId,target.discord_user_id).run();if(!r.meta.changes)return json({error:'教官が見つからないか連携済みです'},409);await env.DB.prepare('UPDATE admin_accounts SET active=1 WHERE id=?').bind(id).run();return json({ok:true});}catch(e){return json({error:'Discord IDが重複しています'},409);}
+   }
+   if(action==='disable' && target.role!=='owner'){await revokeInstructorIdentity(env,target.discord_user_id);return json({ok:true});}
    if(action==='disable' && id===current.id)return json({error:'自分自身は無効化できません'},400);
    if(action==='disable' && target.role==='owner')return json({error:'システム管理者はこの画面から利用停止できません'},403);
    if(action==='password' && target.discord_user_id)return json({error:'Discordアカウントはパスワード再設定不要です'},400);
@@ -10610,6 +10642,9 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
   await ensureInstructorDiscord(env);const b=await request.json().catch(()=>({}));const id=Number(b.id),discordId=String(b.discord_user_id||'').trim();
   if(!Number.isSafeInteger(id)||id<1||(discordId&&!/^\d{15,25}$/.test(discordId)))return json({error:'教官IDまたはDiscord IDが不正です'},400);
   const existing=await env.DB.prepare('SELECT id FROM instructors WHERE id=?').bind(id).first();if(!existing)return json({error:'教官が見つかりません'},404);
+  const old=await env.DB.prepare('SELECT discord_user_id FROM instructors WHERE id=?').bind(id).first();
+  if(!discordId){await ensureDiscordAdmins(env);if(old.discord_user_id && await env.DB.prepare("SELECT id FROM admin_accounts WHERE role='owner' AND discord_user_id=?").bind(old.discord_user_id).first())return json({error:'システム管理者は削除できません'},403);await revokeInstructorIdentity(env,old.discord_user_id);return json({ok:true});}
+  if(old.discord_user_id && old.discord_user_id!==discordId)return json({error:'先に既存連携を解除してください'},409);
   try{const linked=await env.DB.prepare('UPDATE instructors SET discord_user_id=? WHERE id=? AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM instructors x WHERE x.discord_user_id=? AND x.id<>?))').bind(discordId||null,id,discordId||null,discordId||null,id).run();if(!linked.meta.changes)return json({error:'Discord IDが他の教官と重複しています'},409);await env.DB.prepare('DELETE FROM instructor_sessions WHERE instructor_id=?').bind(id).run();return json({ok:true})}catch(_){return json({error:'Discord IDが他の教官と重複しています'},409)}
  }
  if(path==="/api/admin/instructors" && method==="GET"){
@@ -10651,6 +10686,8 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
  let im=path.match(/^\/api\/admin\/instructors\/(\d+)$/);
  if(im && method==="DELETE"){
    await ensureInstructors(env);
+   await ensureInstructorDiscord(env);const old=await env.DB.prepare('SELECT discord_user_id FROM instructors WHERE id=?').bind(Number(im[1])).first();
+   if(old?.discord_user_id){const owner=await env.DB.prepare("SELECT id FROM admin_accounts WHERE role='owner' AND discord_user_id=?").bind(old.discord_user_id).first();if(owner)return json({error:'システム管理者は削除できません'},403);await revokeInstructorIdentity(env,old.discord_user_id);}
    await env.DB.prepare("DELETE FROM instructors WHERE id=?").bind(Number(im[1])).run();
    return json({ok:true});
  }
