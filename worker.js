@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.18.1";
+const APP_VERSION="3.18.2";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "研修別統計・月間活動報告・バックアップを追加（研修システム単体運用）"
+  "管理画面の統計・バックアップ・操作監査ログの配置を整理"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -5282,14 +5282,13 @@ const ADMIN_BODY = `
 <button id="tabGraduates" class="btn" type="button" onclick="showAdminSection('graduates')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 8l10-5 10 5-10 5z M6 10v7l6 3 6-3v-7"/></svg><span>全研修修了者・統計</span></button>
 </div>
 
-  <details class="card"><summary>研修別合格率・受講統計</summary><label>開始日 <input type="date" id="statsStart318"></label><label>終了日（含まない） <input type="date" id="statsEnd318"></label><button class="btn small" onclick="loadStats318()">集計</button><div id="stats318"></div></details><div class="ownerOnly" style="display:none"><details class="card"><summary>バックアップ</summary><button class="btn small" onclick="backupNow318()">手動バックアップ</button><div id="backup318"></div></details></div><div class="ownerOnly" style="display:none"><details class="card"><summary>操作監査ログ（管理者専用）</summary><button class="btn small" onclick="loadAudit317(0)">最新100件</button><button class="btn small" onclick="loadAudit317(auditBefore317)">次の100件</button><div id="audit317"></div></details></div>
   <div id="graduatesSection" style="display:none">
    <div class="section">全研修修了者・統計</div>
    <div class="card"><div class="grid2"><div class="field"><label>修了日 開始</label><input id="gradFrom" type="date" onchange="renderGraduates()"></div><div class="field"><label>修了日 終了</label><input id="gradTo" type="date" onchange="renderGraduates()"></div></div>
    <div class="field"><label>研修生名検索</label><input id="gradSearch" oninput="renderGraduates()" placeholder="名前"></div>
    <div class="field"><label>並べ替え</label><select id="gradSort" onchange="renderGraduates()"><option value="recent">修了日が新しい順</option><option value="short">日数が短い順</option><option value="long">日数が長い順</option></select></div>
    <div class="row"><button class="btn small" onclick="loadGraduates()">更新</button><button class="btn small" onclick="exportGraduates()">CSV出力</button></div></div>
-   <div id="gradStats"></div><div id="gradMonths"></div><div id="gradList"></div>
+   <div id="gradStats"></div><div id="gradMonths"></div><details class="card"><summary style="cursor:pointer;font-weight:800;color:#102b46">研修別合格率・受講統計</summary><label>開始日 <input type="date" id="statsStart318"></label><label>終了日（含まない） <input type="date" id="statsEnd318"></label><button class="btn small" onclick="loadStats318()">集計</button><div id="stats318"></div></details><div id="gradList"></div>
   </div>
   <div id="instructorSection" style="display:none">
    <div class="section">教官管理</div>
@@ -5526,6 +5525,8 @@ const ADMIN_BODY = `
   <div id="updateAnnouncementResult" role="status" style="margin-top:8px"></div>
  </div>
 
+<div class="section">システム保守・監査</div>
+<div class="ownerOnly" style="display:none"><details class="card"><summary style="cursor:pointer;font-weight:800;color:#102b46">バックアップ</summary><button class="btn small" onclick="backupNow318()">手動バックアップ</button><div id="backup318"></div></details></div><div class="ownerOnly" style="display:none"><details class="card"><summary style="cursor:pointer;font-weight:800;color:#102b46">操作監査ログ（管理者専用）</summary><button class="btn small" onclick="loadAudit317(0)">最新100件</button><button class="btn small" onclick="loadAudit317(auditBefore317)">次の100件</button><div id="audit317"></div></details></div>
 <details id="manageOtherTools" class="card" style="margin-top:12px;padding:10px">
 <summary style="cursor:pointer;font-weight:800">その他の管理機能</summary>
 <div style="margin-top:10px">
