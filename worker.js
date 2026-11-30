@@ -39,15 +39,15 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.2";
+const APP_VERSION="3.16.3";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "Discord更新履歴の投稿機能をサイト管理へ移動",
-  "通常の管理画面から更新履歴の表示枠を削除"
+  "管理ダッシュボードと操作メニューのデザインを刷新",
+  "研修業務と登録・管理を分類し、時計・予約一覧をコンパクト化"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -4143,6 +4143,25 @@ textarea{min-height:90px}
 }
 .availabilitySlotBtn.selected{background:#0f2f57;color:#fff;border-color:#0f2f57}
 @media(max-width:420px){.availabilitySlotButtons{grid-template-columns:repeat(3,1fr)}}
+
+#adminView .dashboard163{padding:10px;margin:8px 0;background:#f5f7fa;border:1px solid #d5dfeb;border-radius:14px}
+#adminView .dashboard163 .adminCommandHead{display:flex;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap}
+#adminView .dashboard163 .adminCommandTitle{font-size:14px!important;flex:1;min-width:125px}
+#adminView .dashClock163{text-align:right;font-size:10px;color:#53677e;font-weight:700;white-space:nowrap}
+#adminView .dashboard163 .adminCommandHead .btn{min-height:36px!important;padding:6px 9px!important;white-space:nowrap}
+#adminView .dashboard163 .adminDashGrid{gap:6px!important}
+#adminView .dashboard163 .adminDashTile{padding:8px 5px!important;border-radius:10px!important;min-height:0!important;text-align:left}
+#adminView .dashboard163 .adminDashTile .label{display:flex;align-items:center;gap:4px;font-size:11px!important;white-space:nowrap}
+#adminView .dashboard163 .adminDashTile .num{font-size:24px!important;margin-top:3px!important}
+#adminView .dashboard163 .adminDashTile .hint{display:none}
+#adminView .dashboard163 svg,#adminView .dashMenu163 svg{width:17px;height:17px;flex:none;color:#315a82}
+#adminView .dashMenu163{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px!important;margin:8px 0 12px!important}
+#adminView .dashGroup163{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:11px;font-weight:900;color:#53677e;margin-top:5px}
+#adminView .dashGroup163:after{content:'';height:1px;background:#d5dfeb;flex:1}
+#adminView .dashMenu163 .btn{display:flex;align-items:center;justify-content:flex-start;gap:7px;min-height:44px!important;padding:8px 9px!important;font-size:12px!important;border-radius:10px!important;text-align:left}
+#adminView .dashMenu163 .btn.dark svg{color:#e1c16a}
+#adminView #reservationControlList .empty{padding:18px 10px;min-height:0;margin:8px 0;background:#fff;border:1px solid #d5dfeb;border-radius:12px;font-size:13px}
+#adminView #reservationsSection > .card .btn{white-space:nowrap;min-width:48px}
 </style>
 </style></head><body>${body}<script>${script}</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8"}});
 
@@ -5118,29 +5137,21 @@ const ADMIN_BODY = `
   </details>
  </details>
 
- <div class="currentTimeBar" style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 16px">
-  <div class="currentTimeLabel" style="font-size:11px;letter-spacing:.18em;font-weight:900;opacity:.72">JST</div>
-  <div style="text-align:right">
-    <div id="adminCurrentTime" class="currentTimeClock" style="font-size:30px;line-height:1;font-weight:1000;letter-spacing:.02em">--:--:--</div>
-    <div id="adminCurrentDate" class="currentTimeDate" style="margin-top:5px;font-size:11px;opacity:.72">----/--/--</div>
-  </div>
-</div>
-
-<div class="adminCommand">
-   <div class="adminCommandHead" style="align-items:center">
-     <div><div class="adminCommandTitle" style="font-size:17px">管理状況</div><div class="adminCommandSub" style="margin-top:3px">今対応する内容をここで確認できます</div></div>
-     <button class="btn small" style="padding:8px 12px;min-height:0;border-radius:12px" type="button" onclick="refreshAdminNow()">更新</button>
+ <div class="adminCommand dashboard163">
+   <div class="adminCommandHead">
+     <div class="adminCommandTitle">研修管理ダッシュボード</div>
+     <div class="dashClock163"><div><span id="adminCurrentTime">--:--:--</span> JST</div><div id="adminCurrentDate">----/--/--</div></div>
+     <button class="btn small" type="button" onclick="refreshAdminNow()" aria-label="管理状況を更新">更新</button>
    </div>
-
    <div class="adminDashGrid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
      <button class="adminDashTile compact" style="padding:14px 10px;border-radius:16px;background:#fff;border:1px solid #d9e1ea;box-shadow:0 3px 10px rgba(13,45,82,.05)" type="button" onclick="openDashboardReservations('today')">
-       <div class="label" style="font-size:12px;font-weight:900">今日の研修</div><div id="dashToday" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.65;margin-top:3px">今日の予約</div>
+       <div class="label" style="font-size:12px;font-weight:900"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18"/></svg>今日の研修</div><div id="dashToday" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.65;margin-top:3px">今日の予約</div>
      </button>
      <button class="adminDashTile compact alert" style="padding:14px 10px;border-radius:16px;background:#fff9e8;border:1px solid #e7c66d;box-shadow:0 3px 10px rgba(140,104,10,.05)" type="button" onclick="openDashboardReservations('pending')">
-       <div class="label" style="font-size:12px;font-weight:900">承認待ち</div><div id="dashPending" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.7;margin-top:3px">確認が必要</div>
+       <div class="label" style="font-size:12px;font-weight:900"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z M12 7v5l3 2"/></svg>承認待ち</div><div id="dashPending" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.7;margin-top:3px">確認が必要</div>
      </button>
      <button class="adminDashTile compact alert" style="padding:14px 10px;border-radius:16px;background:#fff1f0;border:1px solid #e5a4a0;box-shadow:0 3px 10px rgba(145,58,50,.05)" type="button" onclick="openDashboardReservations('overdue')">
-       <div class="label" style="font-size:12px;font-weight:900">処理待ち</div><div id="dashOverdue" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.7;margin-top:3px">開始未確認・要処理</div>
+       <div class="label" style="font-size:12px;font-weight:900"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v16H5z M9 3h6v4H9z M8 11h8 M8 15h8"/></svg>処理待ち</div><div id="dashOverdue" class="num" style="font-size:32px;line-height:1.05;margin-top:4px">0</div><div class="hint" style="font-size:10px;opacity:.7;margin-top:3px">開始未確認・要処理</div>
      </button>
    </div>
 
@@ -5163,17 +5174,18 @@ const ADMIN_BODY = `
    </details>
  </div>
 
- <div class="menuTabs" style="grid-template-columns:repeat(2,1fr)">
-    <button id="tabPrograms" class="btn" type="button" onclick="showAdminSection('programs')">研修プログラム管理</button>
-   <button id="tabInstructors" class="btn" type="button" onclick="showAdminSection('instructors')">教官管理</button>
-   <button id="tabTrainees" class="btn" type="button" onclick="showAdminSection('trainees')">研修生管理</button>
-   <button id="tabRecords" class="btn" type="button" onclick="showAdminSection('records')">研修生カルテ</button>
-   <button id="tabCalendar" class="btn" type="button" onclick="showAdminSection('calendar')">教官カレンダー</button>
-   <button id="tabReservations" class="btn dark" type="button" onclick="showAdminSection('reservations')">予約一覧</button>
-   <button id="availabilityMenu224" class="btn" type="button" onclick="openAvailabilityFromMenu()">📅 空き時間を登録</button>
-   <button id="tabSurveys" class="btn" type="button" onclick="showAdminSection('surveys')">アンケート結果</button>
-
- </div>
+ <div class="menuTabs dashMenu163">
+<div class="dashGroup163">研修業務</div>
+<button id="tabReservations" class="btn dark" type="button" onclick="showAdminSection('reservations')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14v16H5z M9 3h6v4H9z M8 11h8 M8 15h8"/></svg><span>予約一覧</span></button>
+<button id="availabilityMenu224" class="btn" type="button" onclick="openAvailabilityFromMenu()"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18 M12 13v6 M9 16h6"/></svg><span>空き時間登録</span></button>
+<button id="tabCalendar" class="btn" type="button" onclick="showAdminSection('calendar')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18"/></svg><span>教官カレンダー</span></button>
+<button id="tabRecords" class="btn" type="button" onclick="showAdminSection('records')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5"/></svg><span>研修生カルテ</span></button>
+<div class="dashGroup163">登録・管理</div>
+<button id="tabPrograms" class="btn" type="button" onclick="showAdminSection('programs')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7v14H3z M14 5h7v14h-7z M12 5v14"/></svg><span>研修プログラム</span></button>
+<button id="tabInstructors" class="btn" type="button" onclick="showAdminSection('instructors')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M9 12l2 2 4-4"/></svg><span>教官管理</span></button>
+<button id="tabTrainees" class="btn" type="button" onclick="showAdminSection('trainees')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M2 21v-3a6 6 0 0 1 12 0v3 M16 5a3 3 0 0 1 0 6 M17 15a5 5 0 0 1 5 5"/></svg><span>研修生管理</span></button>
+<button id="tabSurveys" class="btn" type="button" onclick="showAdminSection('surveys')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3v18h17 M8 17v-5 M13 17V8 M18 17V5"/></svg><span>アンケート結果</span></button>
+</div>
 
   <div id="instructorSection" style="display:none">
    <div class="section">教官管理</div>
@@ -5305,12 +5317,12 @@ const ADMIN_BODY = `
  </div>
 
  <div id="reservationsSection">
-   <div class="section">予約一覧・RESERVATION CONTROL</div>
+   <div class="section">予約一覧</div>
    <div class="card">
      <div class="between">
        <div>
          <div class="title" style="font-size:16px">予約ステータス管理</div>
-         <div class="sub" style="margin-top:5px">新規申請は承認待ちで表示されます。受講済みは「受講済み履歴」、再受講は「再受講履歴」へ移動します。</div>
+         
        </div>
        <button class="btn small" type="button" onclick="loadReservationControl()">更新</button>
      </div>
@@ -6625,7 +6637,7 @@ async function loadReservationControl(){
      ?'<div class="empty">希望日時超過は下の履歴で確認できます。</div>'
      :adminReservationFilter==='retake'
        ?'<div class="empty">再受講で処理した記録は下の「再受講履歴」で確認できます。再申請が届くと、新しい承認待ちだけがここに表示されます。</div>'
-       :'<div class="empty">この条件に該当する予約はありません。</div>';
+       :'<div class="empty">該当する予約はありません。</div>';
    return;
  }
 
