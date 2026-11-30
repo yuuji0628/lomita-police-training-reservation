@@ -31,15 +31,15 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home=kind==='admin'?'/admin':'/instructor';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${home}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.14.0";
+const APP_VERSION="3.14.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "管理者一覧をコンパクトな2行表示に改善",
-  "管理者削除とセッション・パスキーの無効化を追加"
+  "管理メニューを整理し、メンテナンスとZIP更新を常時表示",
+  "その他の管理機能を折りたたみ表示に変更"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -124,7 +124,7 @@ async function instructorSession(request,env){
  if(!m)return null;
  return await env.DB.prepare('SELECT i.id,i.name,i.instructor_rank,i.discord_user_id FROM instructor_sessions s JOIN instructors i ON i.id=s.instructor_id WHERE s.token_hash=? AND s.expires_at>? AND i.discord_user_id IS NOT NULL AND length(trim(i.discord_user_id))>0 AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1').bind(await adminDigest(m[1]),Date.now()).first();
 }
-function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.14.0</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
+function instructorPage(){return `<!doctype html><html lang="ja"><meta name="viewport" content="width=device-width,initial-scale=1"><meta charset="utf-8"><title>教官マイページ</title><style>body{font:16px system-ui;background:#f6f7fa;color:#182230;margin:0;padding:20px}main{max-width:720px;margin:auto}.card{background:white;border-radius:14px;padding:18px;margin:14px 0;box-shadow:0 1px 5px #ddd}button,a.btn{display:inline-block;background:#5865f2;color:white;border:0;padding:12px 18px;border-radius:9px;text-decoration:none}small{color:#667085}</style><main><h2>🚓 教官マイページ <small>v3.14.1</small></h2><div id="body" class="card">読み込み中…</div><p><a class="btn" href="/instructor/discord/login">Discordでログイン</a> <a class="btn" href="/passkey/instructor">パスキー認証</a> <button onclick="logout()">ログアウト</button></p></main><script>
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function load(){const r=await fetch('/api/instructor/me');const d=await r.json();const el=document.getElementById('body');if(!r.ok){el.textContent='教官として未連携です。管理者にDiscord IDの登録を依頼してください。';return;}el.innerHTML='<h3>'+esc(d.name)+'（'+esc(d.rank)+'）</h3><h4>担当研修・予約</h4>'+(d.reservations.length?d.reservations.map(x=>'<div class="card"><b>'+esc(x.title)+'</b><p>'+esc(x.confirmed_date)+' '+esc(x.confirmed_time)+' / '+esc(x.player_name)+'</p><small>状態：'+esc(x.status)+'</small></div>').join(''):'担当研修はありません。');}
 async function logout(){await fetch('/api/instructor/logout',{method:'POST'});location.href='/instructor';}load();</script></html>`}
@@ -5085,7 +5085,7 @@ const ADMIN_BODY = `
  <div id="msg"></div>
  <div class="card ownerOnly" id="updateAnnouncementPanel" style="margin:12px 0;padding:15px;display:none">
   <div class="title">📢 Discord更新履歴</div>
-  <div class="sub">Version 3.14.0｜投稿は確認ボタンを押した場合のみ実行します。重複投稿は防止します。</div>
+  <div class="sub">Version 3.14.1｜投稿は確認ボタンを押した場合のみ実行します。重複投稿は防止します。</div>
   <button type="button" class="btn small" onclick="postVersionAnnouncement()">Discordへ更新履歴を投稿</button>
   <div id="updateAnnouncementResult" role="status" style="margin-top:8px"></div>
  </div>
@@ -5384,24 +5384,38 @@ const ADMIN_BODY = `
 <div id="manageModal" class="modal"><div class="sheet">
  <button class="btn small" style="float:right" onclick="closeManageMenu()">閉じる</button>
  <span class="badge">ADMIN TOOLS</span><div class="title" style="font-size:24px">管理メニュー</div>
- <div class="sub" style="margin:5px 0 16px">システム更新・ビルド確認などの管理機能</div>
+ <div class="sub" style="margin:4px 0 8px">システム更新・ビルド確認などの管理機能</div>
  
 <div class="card" style="margin-bottom:12px;border:2px solid #d7ad45">
   <div class="between">
     <div>
       <div class="title">メンテナンスモード</div>
-      <div class="sub" style="margin-top:4px">研修生側を手動でメンテナンス画面へ切り替えます。管理画面は使用できます。</div>
+      <div class="sub" style="margin-top:4px">研修生側のみ切り替えます。</div>
     </div>
     <span id="maintenanceStatusBadge" class="pill">確認中...</span>
   </div>
   <div id="maintenanceStatusText" class="sub" style="margin-top:10px">状態を確認しています...</div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
-    <button id="maintenanceOffBtn" class="btn" type="button" onclick="setMaintenanceMode(false)">通常運用 OFF</button>
+    <button id="maintenanceOffBtn" class="btn" type="button" onclick="setMaintenanceMode(false)">通常運用（OFF）</button>
     <button id="maintenanceOnBtn" class="btn danger" type="button" onclick="setMaintenanceMode(true)">🛠️ メンテナンス ON</button>
   </div>
   <div id="maintenanceMsg" style="margin-top:8px"></div>
 </div>
 
+<div class="section">GitHubアップロード</div>
+   <div class="card" style="border:2px solid #d7ad45">
+     <div class="title" style="font-size:16px">ZIPで一括更新</div>
+     <div class="sub" style="margin:4px 0 8px">修正版ZIPを選択してGitHubへ反映します。親フォルダは自動で除去します。</div>
+     <div id="zipUploadMsg"></div>
+     <div class="field"><label>修正版ZIP *</label><input id="zipFile" type="file" accept=".zip,application/zip"></div>
+     <div class="sub" id="zipFileInfo" style="margin:-4px 0 10px">ZIP未選択</div>
+     <button id="zipUploadBtn" type="button" class="btn primary" style="width:100%" onclick="uploadZipToGitHub()">ZIPの中身をGitHubへ更新</button>
+   </div>
+
+
+<details id="manageOtherTools" class="card" style="margin-top:12px;padding:10px">
+<summary style="cursor:pointer;font-weight:800">その他の管理機能</summary>
+<div style="margin-top:10px">
 <div class="card" style="margin-bottom:12px">
   <div class="title">研修ポリシー管理</div>
   <div class="sub" style="margin-top:4px">研修生が申請前に確認・同意する内容です。</div>
@@ -5452,17 +5466,8 @@ const ADMIN_BODY = `
   <button class="btn small" style="width:100%;margin-top:10px;border-color:#d97b73;color:#9d2d24" type="button" onclick="deleteAllSurveyResults()">全件削除</button>
 </div>
 
-<div class="section">GitHubアップロード</div>
- <div class="card">
-   <div class="card" style="border:2px solid #d7ad45">
-     <div class="title" style="font-size:16px">ZIPで一括更新</div>
-     <div class="sub" style="margin:6px 0 12px">修正版ZIPをそのまま選択できます。ZIP内に1つの親フォルダがある場合は自動で外し、中のファイルだけをGitHubへ反映します。</div>
-     <div id="zipUploadMsg"></div>
-     <div class="field"><label>修正版ZIP *</label><input id="zipFile" type="file" accept=".zip,application/zip"></div>
-     <div class="sub" id="zipFileInfo" style="margin:-4px 0 10px">ZIP未選択</div>
-     <button id="zipUploadBtn" type="button" class="btn primary" style="width:100%" onclick="uploadZipToGitHub()">ZIPの中身をGitHubへ更新</button>
-   </div>
-
+<div class="section">その他のGitHubアップロード</div>
+<div class="card">
    <div class="card" style="border:2px solid #0b4fa3">
    <div class="title" style="font-size:16px">worker.jsとして更新</div>
    <div class="sub" style="margin:6px 0 12px">修正版JSを選ぶと、元のファイル名に関係なく本番の worker.js を上書きします。</div>
@@ -5488,6 +5493,8 @@ const ADMIN_BODY = `
  </div>
 
 
+</div>
+</details>
 </div></div>
 <div id="trainingModal" class="modal"><div class="sheet">
  <button class="btn small" style="float:right" onclick="closeTraining()">閉じる</button>
@@ -5584,7 +5591,7 @@ async function loadCurrentAdminRole(){
  if(currentAdminRole==='owner')await loadAdminAccounts();
 }
 async function postVersionAnnouncement(){
- if(!confirm('Version 3.14.0 の更新履歴をDiscordへ投稿しますか？'))return;
+ if(!confirm('Version 3.14.1 の更新履歴をDiscordへ投稿しますか？'))return;
  const out=document.getElementById('updateAnnouncementResult');
  out.textContent='送信中…';
  try{
@@ -5733,7 +5740,7 @@ async function testDiscordWebhook(){
    if(btn){btn.disabled=false;btn.textContent='テスト通知を送る'}
  }
 }
-function openManageMenu(){setTimeout(checkDiscordWebhookStatus,150);setTimeout(loadAdminTrainingPolicy,150);setTimeout(loadSurveyDeleteManager,150);setTimeout(loadMaintenanceMode,120);setTimeout(initAvailabilityReminderDate,120);document.getElementById('manageModal').classList.add('open');setTimeout(()=>loadBuildStatus(),150)}
+function openManageMenu(){document.getElementById('manageOtherTools').open=false;setTimeout(checkDiscordWebhookStatus,150);setTimeout(loadAdminTrainingPolicy,150);setTimeout(loadSurveyDeleteManager,150);setTimeout(loadMaintenanceMode,120);setTimeout(initAvailabilityReminderDate,120);document.getElementById('manageModal').classList.add('open');setTimeout(()=>loadBuildStatus(),150)}
 function jstDateInputOffset(days){
   const d=new Date(Date.now()+9*60*60*1000+Number(days||0)*86400000);
   return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0')+'-'+String(d.getUTCDate()).padStart(2,'0');
