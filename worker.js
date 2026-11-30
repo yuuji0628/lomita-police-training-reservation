@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.9";
+const APP_VERSION="3.17.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "研修期限の7日前・3日前・1日前・当日のDiscord自動通知を追加"
+  "管理者専用の操作監査ログと教官活動実績の期間集計を追加"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -5260,6 +5260,7 @@ const ADMIN_BODY = `
 <button id="tabGraduates" class="btn" type="button" onclick="showAdminSection('graduates')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 8l10-5 10 5-10 5z M6 10v7l6 3 6-3v-7"/></svg><span>全研修修了者・統計</span></button>
 </div>
 
+  <div class="ownerOnly" style="display:none"><details class="card"><summary>操作監査ログ（管理者専用）</summary><button class="btn small" onclick="loadAudit317(0)">最新100件</button><button class="btn small" onclick="loadAudit317(auditBefore317)">次の100件</button><div id="audit317"></div></details></div>
   <div id="graduatesSection" style="display:none">
    <div class="section">全研修修了者・統計</div>
    <div class="card"><div class="grid2"><div class="field"><label>修了日 開始</label><input id="gradFrom" type="date" onchange="renderGraduates()"></div><div class="field"><label>修了日 終了</label><input id="gradTo" type="date" onchange="renderGraduates()"></div></div>
@@ -5282,7 +5283,7 @@ const ADMIN_BODY = `
        <button class="btn small" type="button" onclick="loadInstructorPerformance()">更新</button>
      </div>
      <div id="instructorPerformanceSummary" class="sub" style="margin-top:10px">集計中...</div>
-     <div id="instructorPerformanceList" style="margin-top:8px"><div class="empty">教官実績を読み込んでいます...</div></div>
+     <div class="grid2"><div class="field"><label>実績開始日</label><input type="date" id="perfFrom317" onchange="loadInstructorPerformance()"></div><div class="field"><label>実績終了日</label><input type="date" id="perfTo317" onchange="loadInstructorPerformance()"></div></div><div id="instructorPerformanceList" style="margin-top:8px"><div class="empty">教官実績を読み込んでいます...</div></div>
    </div>
 
    <div class="card" style="margin-top:12px">
@@ -6488,6 +6489,8 @@ function showAdminSection(section){
  if(reservations)loadReservationControl();
  if(surveys)loadAdminSurveys();
 }
+let auditBefore317=0;
+async function loadAudit317(before){const el=document.getElementById('audit317');el.textContent='取得中…';try{const r=await fetch('/api/admin/audit317?before='+Number(before||0),{headers:auth(),cache:'no-store'});if(!r.ok)throw Error('取得失敗');const d=await r.json();const rows=d.rows||[];auditBefore317=rows.length?rows[rows.length-1].id:0;el.innerHTML=rows.map(x=>'<div class="card"><b>'+esc(x.actor)+'</b><div class="sub">'+esc(new Date(x.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}))+'</div><div style="overflow-wrap:anywhere">'+esc(x.method+' '+x.path)+' / HTTP '+Number(x.http_status)+'</div></div>').join('')||'記録なし';}catch(e){el.textContent='取得できませんでした';}}
 let graduateData=null;
 async function loadGraduates(){
  graduateData=null;document.getElementById('gradStats').textContent='集計中...';document.getElementById('gradMonths').textContent='';document.getElementById('gradList').textContent='';
@@ -6704,7 +6707,7 @@ async function loadReservationControl(){
  if(rankingEl){
    rankingEl.innerHTML='<div class="empty">講師実績を集計しています...</div>';
    try{
-     const rr=await fetch('/api/admin/instructor-ranking',{headers:auth(),cache:'no-store'});
+     const rr=await fetch('/api/admin/instructor-ranking?from='+encodeURIComponent(document.getElementById('perfFrom317').value)+'&to='+encodeURIComponent(document.getElementById('perfTo317').value),{headers:auth(),cache:'no-store'});
      const rd=await rr.json().catch(()=>({}));
      if(!rr.ok){
        rankingEl.innerHTML='<div class="notice error">講師回数ランキングを取得できませんでした。</div>';
@@ -9545,6 +9548,11 @@ async function handle(request, env, ctx) {
    return json(Array.isArray(q?.results)?q.results:[]);
  }
 
+ if(path==='/api/admin/audit317' && method==='GET'){
+   if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
+   await ensureAudit317(env);const before=Number(url.searchParams.get('before')||0);
+   const q=before>0?await env.DB.prepare('SELECT * FROM admin_audit317 WHERE id<? ORDER BY id DESC LIMIT 100').bind(before).all():await env.DB.prepare('SELECT * FROM admin_audit317 ORDER BY id DESC LIMIT 100').all();return json({rows:q.results||[]});
+ }
  if(path==="/api/admin/graduates" && method==="GET"){
    await ensureTraineeProfiles(env);await ensureTrainingPrograms(env);await ensureReservationNotifications(env);
    const {results:profiles}=await env.DB.prepare("SELECT id,player_name,discord_id,login_name,date(created_at,'+9 hours') AS start_date FROM trainee_profiles").all();
@@ -10503,6 +10511,8 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
      WHERE trim(COALESCE(assigned_instructor,''))<>''
    `).all();
 
+   const from=String(url.searchParams.get('from')||''),to=String(url.searchParams.get('to')||'');
+   if([from,to].some(v=>v&&!/^\d{4}-\d{2}-\d{2}$/.test(v))||(from&&to&&from>to))return json({error:'期間が不正です'},400);
    const byReservation=new Map();
    const accept=(row,source)=>{
      const id=Number(row?.reservation_id||0);
@@ -10532,6 +10542,7 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
    for(const row of (archivedQ.results||[]))accept(row,'archive');
    for(const row of (currentQ.results||[]))accept(row,'current');
 
+   if(from||to)for(const [id,row] of byReservation){const date=row.completed_at||row.confirmed_date;if(!date||(from&&date<from)||(to&&date>to))byReservation.delete(id);}
    const stats=new Map();
    const ensureStat=(name,rank='教官')=>{
      const key=String(name||'').trim().toLowerCase();
@@ -10573,6 +10584,7 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
    }
 
    for(const row of (surveyQ.results||[])){
+     if((from||to)&&!byReservation.has(Number(row.reservation_id)))continue;
      const instructor=String(row.assigned_instructor||'').trim();
      if(!instructor)continue;
      const s=ensureStat(instructor,'教官');
@@ -12043,4 +12055,14 @@ async function scheduled(event,env,ctx){
   else await task;
 }
 
-export default { fetch: handle, scheduled };
+async function ensureAudit317(env){await env.DB.prepare("CREATE TABLE IF NOT EXISTS admin_audit317(id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,actor TEXT NOT NULL,role TEXT NOT NULL,method TEXT NOT NULL,path TEXT NOT NULL,http_status INTEGER NOT NULL)").run();}
+async function auditedHandle317(request,env,ctx){
+ const path=new URL(request.url).pathname;
+ if(!path.startsWith('/api/admin/')||!['POST','PUT','PATCH','DELETE'].includes(request.method)||['/api/admin/login','/api/admin/logout','/api/admin/setup'].includes(path))return handle(request,env,ctx);
+ const actor=await individualAdminSession(request,env)||await instructorSession(request,env);
+ if(!actor)return handle(request,env,ctx);
+ const response=await handle(request,env,ctx);
+ try{await ensureAudit317(env);await env.DB.prepare('INSERT INTO admin_audit317(at,actor,role,method,path,http_status) VALUES(?,?,?,?,?,?)').bind(new Date().toISOString(),String(actor.display_name||actor.name||actor.username||'')+' (#'+actor.id+')',actor.role||'instructor',request.method,path,response.status).run();}catch(e){console.error('audit write failed',String(e));}
+ return response;
+}
+export default { fetch: auditedHandle317, scheduled };
