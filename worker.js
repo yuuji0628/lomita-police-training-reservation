@@ -39,14 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.16.5";
+const APP_VERSION="3.16.6";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
-  "管理ダッシュボードを廃止し、全研修修了者一覧・統計を追加"
+  "研修生ポータルのデザインを刷新し、進捗バー・予約情報・コンパクトなメニューを追加"
 ];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
@@ -4171,7 +4171,31 @@ textarea{min-height:90px}
 #adminView .dashMenu163 .btn.dark svg{color:#e1c16a}
 #adminView #reservationControlList .empty{padding:18px 10px;min-height:0;margin:8px 0;background:#fff;border:1px solid #d5dfeb;border-radius:12px;font-size:13px}
 #adminView #reservationsSection > .card .btn{white-space:nowrap;min-width:48px}
-</style>
+
+/* 3.16.6 trainee portal only */
+#traineeApp .header{background:#102b46!important;border-radius:14px!important;padding:14px!important;color:white!important}
+#traineeApp .header .brand{color:white!important;font-size:22px!important}
+#traineeApp .header .badge{color:#e5c66d!important}
+#traineeApp .currentTimeBar{display:none!important}
+#traineeApp .compactUserRow{background:white;border:1px solid #d5dfeb;border-radius:12px;padding:12px!important;margin:8px 0!important}
+#traineeApp .compactUserName{font-size:16px!important}
+#traineeApp .dashboardProgressHead{display:none!important}
+#traineeApp .portalProgress{background:white;border:1px solid #d5dfeb;border-radius:12px;padding:12px;color:#102b46;margin:8px 0;font-size:12px}
+#traineeApp .portalProgress strong{font-size:24px}
+#traineeApp .portalProgress progress{display:block;width:100%;height:10px;margin:9px 0;accent-color:#b89540;border:0;border-radius:10px;overflow:hidden}
+#traineeApp .portalProgress progress::-webkit-progress-bar{background:#e2e8f0}
+#traineeApp .portalProgress progress::-webkit-progress-value{background:#b89540}
+#traineeApp .portalLedger{background:white;border:1px solid #d5dfeb;border-radius:12px;padding:10px;margin:8px 0;min-width:0}
+#traineeApp .portalLedger summary{cursor:pointer;font-weight:800;color:#102b46;font-size:13px}
+#traineeApp .portalLedger .ledgerScroll{margin-top:10px;max-width:100%;overflow-x:auto}
+#traineeApp .historyLauncher{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px!important}
+#traineeApp .historyLauncher .btn{width:100%;min-width:0;white-space:normal;font-size:12px!important;min-height:44px}
+#traineeApp #trainingLimitNotice[hidden]{display:none!important}
+#traineeApp #list .profileCard{border:1px solid #d5dfeb;border-radius:12px;padding:14px!important}
+#traineeApp #list .profileCard .between{flex-wrap:wrap;gap:8px}
+#traineeApp #list .bookingBtn{width:100%;min-height:44px}
+#traineeApp .portalReservation{background:#edf6f1;color:#185b42;border-radius:8px;padding:10px;margin-top:8px;font-size:13px;line-height:1.6}
+
 </style></head><body>${body}<script>${script}</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8"}});
 
 
@@ -4200,7 +4224,7 @@ const PUBLIC_BODY = `
 <div class="wrap" id="traineeApp">
   <div class="header">
     <div class="between">
-      <div><span class="badge">TRAINEE PORTAL</span><div class="brand">研修生ポータル</div><div class="sub">研修申請・承認状況・受講履歴</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div></div>
+      <div><span class="badge">LOMITA POLICE / TRAINEE PORTAL</span><div class="brand">研修生ポータル</div><div class="sub">研修申請・承認状況・受講履歴</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div></div>
       <a class="btn small" href="/" onclick="window.location.href='/';return false">トップへ</a>
     </div>
   </div>
@@ -4235,9 +4259,9 @@ const PUBLIC_BODY = `
       <div id="trainingLimitText">オリエンテーション実施後、30日以内に全研修を修了してください。</div>
     </div>
     <div class="historyLauncher" style="display:flex;gap:8px;flex-wrap:wrap">
-  <button id="openHistoryBtn" class="btn small" type="button">申請・受講履歴を見る</button>
+  <button id="openHistoryBtn" class="btn small" type="button">▤ 申請・受講履歴</button>
   <button id="openSurveyBtn" class="btn small primary" type="button" onclick="openSurveyModal()">
-    アンケート回答 <span id="surveyPendingBadge" class="pill" style="margin-left:4px">0</span>
+    ✎ アンケート回答 <span id="surveyPendingBadge" class="pill" style="margin-left:4px">0</span>
   </button>
 </div>
 
@@ -4293,7 +4317,7 @@ const PUBLIC_BODY = `
   </div>
 </div>
     <div id="msg"></div><div class="card ownerOnly" style="margin-bottom:12px"><div class="title">教官アカウント管理</div><div class="sub">退職者は「削除」で即時ログアウト。ほかの管理者のパスワードは変更不要です。</div><div id="adminAccountsList"></div><div class="field"><label>新規ログインID</label><input id="newAdminUsername" placeholder="例: officer01"></div><div class="field"><label>表示名</label><input id="newAdminName" placeholder="例: 研修担当A"></div><div class="field"><label>初期パスワード（12文字以上）</label><input id="newAdminPassword" type="password"></div><div class="notice">追加するアカウントの権限は一般管理者のみです。</div><button class="btn small" onclick="createAdminAccount()">管理者を追加</button><div id="adminAccountsMessage"></div></div>
-    <div class="section">現在の研修</div>
+    <div class="section">次に受ける研修・予約状況</div>
     <div id="list"><div class="empty">読み込み中...</div></div>
   </div>
 </div>
@@ -4498,6 +4522,7 @@ async function load(){
    el.innerHTML=
      '<div class="card profileCard">'+
        '<div class="title">'+esc(current.title||'研修')+'</div>'+
+       (reserved?'<div class="portalReservation"><b>予約確定</b><div>'+esc([latest.confirmed_date,latest.confirmed_time].filter(Boolean).join(' '))+'</div><div>担当教官：'+esc(latest.assigned_instructor||'未設定')+'</div></div>':'')+
        '<div class="between" style="margin-top:10px">'+
          '<span class="sub">'+message+'</span>'+
          '<button class="btn primary bookingBtn" data-id="'+Number(current.training_id||0)+'" data-title="'+encodeURIComponent(current.title||'研修')+'" '+(disabled?'disabled':'')+'>'+buttonText+'</button>'+
@@ -4743,6 +4768,7 @@ async function loadProgress(){
      return;
    }
    renderTrainingLimitNotice(d.cycle||{});
+   document.getElementById('trainingLimitNotice').hidden=!!d.all_completed;
    const rows=Array.isArray(d.programs)?d.programs:[];
    if(!rows.length){
      el.innerHTML='<div class="empty">研修プログラムが登録されていません。</div>';
@@ -4803,9 +4829,11 @@ async function loadProgress(){
      return stampRow+itemRow;
    };
 
+   const pct=Math.round(completed*100/rows.length);
    el.innerHTML=
+    '<div class="portalProgress"><div class="between"><b>研修進捗</b><strong>'+pct+'%</strong></div><progress max="100" value="'+pct+'" aria-label="研修進捗"></progress><div class="between"><span>'+completed+' / '+rows.length+' 研修修了</span><span>残り '+(rows.length-completed)+' 研修</span></div></div>'+
     completionCard+
-    '<div class="ledgerScroll">'+
+    '<details class="portalLedger"><summary>研修進捗表・修了印を見る</summary><div class="ledgerScroll">'+
       '<div class="ledgerPaper">'+
         '<div class="ledgerTop">'+
           '<div><b>研修進捗表</b></div>'+
@@ -4814,7 +4842,7 @@ async function loadProgress(){
         groups.map((g,idx)=>'<div class="ledgerTable">'+makeCells(g,idx*perRow)+'</div>').join('')+
         '<div class="ledgerLegend">横にスワイプして原簿全体を確認できます。</div>'+
       '</div>'+
-    '</div>'+
+    '</div></details>'+
     (d.all_completed?'<div class="card finishedTrainingCard"><div class="finishedTrainingCheck">✓</div><div><div style="font-weight:1000;color:#0c2748">すべての研修が完了しています</div><div class="sub">お疲れさまでした。引き続き、日々の業務に励んでください。</div></div></div>':'');
    if(d.all_completed){
      document.getElementById('completionCertBtn')?.addEventListener('click',()=>openCompletionCertificate(completionName,completionDate,rows.length));
