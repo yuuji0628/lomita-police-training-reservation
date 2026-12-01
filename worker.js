@@ -39,13 +39,14 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.18.3";
+const APP_VERSION="3.18.4";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
 const APP_CHANGELOG=[
+ "システム管理者の教官兼任登録を追加",
   "全研修修了日数の集計と日付不足の表示を改善"
 ];
 
@@ -126,7 +127,7 @@ async function ensureInstructorDiscord(env){
 }
 async function teacherRegistrationSchema(env){await ensureDiscordAdmins(env);await ensureInstructorDiscord(env);await env.DB.prepare('CREATE TABLE IF NOT EXISTS teacher_registration_tokens(token_hash TEXT PRIMARY KEY,discord_id TEXT NOT NULL,expires_at INTEGER NOT NULL)').run();await env.DB.prepare('CREATE TABLE IF NOT EXISTS teacher_registration_requests(discord_id TEXT PRIMARY KEY,name TEXT NOT NULL)').run();await env.DB.prepare('CREATE TABLE IF NOT EXISTS teacher_name_history(instructor_id INTEGER,old_name TEXT,new_name TEXT,changed_at TEXT DEFAULT CURRENT_TIMESTAMP)').run();}
 async function teacherRegistrationStart(env,discordId){await teacherRegistrationSchema(env);const token=adminRandomHex();await env.DB.prepare('INSERT INTO teacher_registration_tokens VALUES(?,?,?)').bind(await adminDigest(token),discordId,Date.now()+600000).run();return redirectAdmin('/teacher/register',{'set-cookie':`teacher_registration=${token}; Max-Age=600; Path=/; HttpOnly; Secure; SameSite=Strict`});}
-function teacherForm(reg){return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#edf1f6;padding:20px;color:#102b46}input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;font:inherit}button{background:#102b46;color:white;border:0;border-radius:8px}</style><h2>${reg?'教官登録申請':'教官名の変更'}</h2><form><label>ゲーム内の教官名<input id="name" required maxlength="80"></label><button>保存</button></form><p id="msg"></p><a href="/admin">管理画面へ</a><script>document.querySelector('form').onsubmit=async e=>{e.preventDefault();const r=await fetch(location.pathname,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:document.getElementById('name').value})});const d=await r.json();document.getElementById('msg').textContent=r.ok?'${reg?'承認申請を受け付けました':'名前を変更しました'}':(d.error||'失敗しました');};</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
+function teacherForm(reg,ownerRegister=false){return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#edf1f6;padding:20px;color:#102b46}input,button{box-sizing:border-box;width:100%;padding:12px;margin:8px 0;font:inherit}button{background:#102b46;color:white;border:0;border-radius:8px}</style><h2>${ownerRegister?'管理者の教官兼任登録':reg?'教官登録申請':'教官名の変更'}</h2><form><label>ゲーム内の教官名<input id="name" required maxlength="80"></label><button>保存</button></form><p id="msg"></p><a href="/admin">管理画面へ</a><script>document.querySelector('form').onsubmit=async e=>{e.preventDefault();const r=await fetch(location.pathname,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:document.getElementById('name').value})});const d=await r.json();document.getElementById('msg').textContent=r.ok?'${ownerRegister?'教官登録が完了しました':reg?'承認申請を受け付けました':'名前を変更しました'}':(d.error||'失敗しました');};</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 function instructorCookie(token,age){return `lomita_instructor=${token}; Max-Age=${age}; Path=/; HttpOnly; Secure; SameSite=Lax`}
 async function instructorSession(request,env){
  await ensureInstructorDiscord(env);
@@ -5251,7 +5252,7 @@ const ADMIN_BODY = `
  </div>
 </div>
 <div id="adminView" style="display:none"><div class="wrap">
- <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
+ <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small ownerOnly" style="display:none" href="/teacher/owner-register">教官として登録</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
  <div id="msg"></div>
  <details class="card ownerOnly" id="adminAccountsPanel" style="margin:12px 0 16px;padding:15px;display:none">
   <summary style="font-weight:900;cursor:pointer;font-size:16px">🔐 教官アカウント管理</summary>
@@ -8798,9 +8799,24 @@ async function handle(request, env, ctx) {
  if(path==='/admin/discord/login' && method==='GET')return discordLoginStart(request,env);
  if(path==='/admin/discord/callback' && method==='GET')return discordLoginCallback(request,env);
  const getAdminAccount=async()=>{const a=await individualAdminSession(request,env);if(a)return a;const i=await instructorSession(request,env);return i?{...i,role:'instructor'}:null};
+ if(path==='/teacher/owner-register'){
+  const a=await individualAdminSession(request,env);if(a?.role!=='owner')return json({error:'forbidden'},403);
+  await teacherRegistrationSchema(env);
+  const owner=await env.DB.prepare("SELECT discord_user_id FROM admin_accounts WHERE id=? AND role='owner' AND active=1").bind(a.id).first();
+  const did=String(owner?.discord_user_id||'');if(!/^\d{15,25}$/.test(did))return json({error:'Discord連携済みの管理者アカウントが必要です'},403);
+  if(method==='GET')return teacherForm(false,true);
+  if(method!=='POST')return json({error:'method'},405);
+  if(request.headers.get('origin')!==url.origin)return json({error:'origin'},403);
+  const b=await request.json().catch(()=>({})),name=String(b.name||'').trim();if(!name||name.length>80||/[\x00-\x1f]/.test(name))return json({error:'教官名を確認してください'},400);
+  try{
+   const r=await env.DB.prepare("INSERT INTO instructors(name,instructor_rank,discord_user_id) SELECT ?,'教官',? WHERE NOT EXISTS (SELECT 1 FROM instructors WHERE discord_user_id=? OR name=? COLLATE NOCASE)").bind(name,did,did,name).run();
+   if(!r.meta.changes)return json({error:'登録済み、または同名の教官が存在します。既存教官は教官管理から連携してください'},409);
+   return json({ok:true});
+  }catch(e){return json({error:'教官登録に失敗しました'},409);}
+ }
  if(path==='/teacher/register'||path==='/teacher/profile'){
   await teacherRegistrationSchema(env);const reg=path.endsWith('/register');let discordId;
-  if(reg){const m=(request.headers.get('cookie')||'').match(/(?:^|;\s*)teacher_registration=([a-f0-9]{64})/);if(!m)return json({error:'Discordで再認証してください'},401);const ticket=await env.DB.prepare('SELECT discord_id FROM teacher_registration_tokens WHERE token_hash=? AND expires_at>?').bind(await adminDigest(m[1]),Date.now()).first();if(!ticket)return json({error:'Discordで再認証してください'},401);discordId=ticket.discord_id;}else{const a=await getAdminAccount();if(!a?.discord_user_id)return json({error:'教官としてログインしてください'},401);discordId=a.discord_user_id;}
+  if(reg){const m=(request.headers.get('cookie')||'').match(/(?:^|;\s*)teacher_registration=([a-f0-9]{64})/);if(!m)return json({error:'Discordで再認証してください'},401);const ticket=await env.DB.prepare('SELECT discord_id FROM teacher_registration_tokens WHERE token_hash=? AND expires_at>?').bind(await adminDigest(m[1]),Date.now()).first();if(!ticket)return json({error:'Discordで再認証してください'},401);discordId=ticket.discord_id;}else{const a=await getAdminAccount();const linked=a?.role==='owner'?await env.DB.prepare('SELECT discord_user_id FROM admin_accounts WHERE id=? AND active=1').bind(a.id).first():a;if(!linked?.discord_user_id)return json({error:'教官としてログインしてください'},401);discordId=linked.discord_user_id;}
   if(method==='GET')return teacherForm(reg);if(method!=='POST')return json({error:'method'},405);
   if(request.headers.get('origin')!==url.origin)return json({error:'origin'},403);
   const b=await request.json().catch(()=>({})),name=String(b.name||'').trim();if(!name||name.length>80||/[\x00-\x1f]/.test(name))return json({error:'教官名を確認してください'},400);
