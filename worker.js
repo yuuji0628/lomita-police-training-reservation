@@ -39,18 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.18.8";
+const APP_VERSION="3.19.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=[
- "管理者の既存教官への兼任紐付けを修正",
- "管理者兼任教官の登録確認・一覧再取得を改善",
- "システム管理者の教官兼任登録を追加",
-  "全研修修了日数の集計と日付不足の表示を改善"
-];
+const APP_CHANGELOG=["動画マニュアル機能を追加","管理者による動画登録・公開管理と研修生の閲覧許可に対応","カテゴリー検索・上部固定・システム内再生に対応"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -4355,7 +4350,7 @@ const PUBLIC_BODY = `
       <div class="section" style="margin-top:8px">研修記録</div>
       <button id="traineeLogoutBtn" class="btn small" type="button">ログアウト</button>
     </div>
-    <div id="mySummary"></div>
+    <a class="btn" href="/video-manual">動画マニュアル</a><div id="mySummary"></div>
     <div id="trainingLimitNotice" class="trainingLimitNotice">
       <div class="trainingLimitTitle">⚠️ 研修修了期限</div>
       <div id="trainingLimitText">オリエンテーション実施後、30日以内に全研修を修了してください。</div>
@@ -5263,7 +5258,7 @@ const ADMIN_BODY = `
  </div>
 </div>
 <div id="adminView" style="display:none"><div class="wrap">
- <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small ownerOnly" style="display:none" href="/teacher/owner-register">教官として登録</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
+ <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/video-manual">動画マニュアル</a><a class="btn small ownerOnly" href="/admin/video-manual">動画管理</a><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small ownerOnly" style="display:none" href="/teacher/owner-register">教官として登録</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
  <div id="msg"></div>
  <details class="card ownerOnly" id="adminAccountsPanel" style="margin:12px 0 16px;padding:15px;display:none">
   <summary style="font-weight:900;cursor:pointer;font-size:16px">🔐 教官アカウント管理</summary>
@@ -8770,6 +8765,33 @@ setTimeout(loadInstructorDiscordLinks,1200);
 updateJstCurrentTime('admin');setInterval(()=>updateJstCurrentTime('admin'),1000);
 `;
 
+async function videoManual(request,env,path,method,owner,admin){
+ const isManage=path.startsWith('/admin/video-manual')||path.startsWith('/api/admin/video-manual');
+ const fail=(s,n)=>json({error:s},n);
+ if(isManage&&!owner)return fail('管理者専用です',403);
+ if(!env.MANUAL_VIDEOS)return fail('R2の設定が必要です',503);
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS video_manuals(id TEXT PRIMARY KEY,title TEXT NOT NULL,description TEXT NOT NULL,category TEXT NOT NULL,published INTEGER NOT NULL,pinned INTEGER NOT NULL,size INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP)').run();
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS video_manual_access(discord_id TEXT PRIMARY KEY)').run();
+ if(!isManage&&!admin){const p=await getTraineeSession(request,env);if(!p||!await env.DB.prepare('SELECT a.discord_id FROM video_manual_access a JOIN trainee_profiles p ON CAST(p.id AS TEXT)=a.discord_id WHERE p.id=? AND p.discord_user_id IS NOT NULL').bind(p.id).first())return fail('動画閲覧には管理者の許可が必要です',403);}
+ if(method!=='GET'&&request.headers.get('origin')!==new URL(request.url).origin)return fail('origin',403);
+ const base='/api/admin/video-manual';
+ if(path==='/video-manual'||path==='/admin/video-manual')return new Response(videoManualPage(isManage),{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}});
+ if(path===base+'/access'){
+ if(method==='GET')return json((await env.DB.prepare('SELECT p.id,p.player_name,p.discord_user_id,CASE WHEN a.discord_id IS NULL THEN 0 ELSE 1 END allowed FROM trainee_profiles p LEFT JOIN video_manual_access a ON a.discord_id=CAST(p.id AS TEXT) WHERE p.discord_user_id IS NOT NULL AND p.player_name<>\'\' ORDER BY p.player_name').all()).results);
+ if(method==='POST'){const b=await request.json();const p=await env.DB.prepare('SELECT discord_user_id FROM trainee_profiles WHERE id=?').bind(Number(b.id)).first();if(!p?.discord_user_id)return fail('研修生が見つかりません',404);await (b.allowed===true?env.DB.prepare('INSERT OR IGNORE INTO video_manual_access VALUES(?)'):env.DB.prepare('DELETE FROM video_manual_access WHERE discord_id=?')).bind(String(b.id)).run();return json({ok:true});}}
+ if((path===base||path==='/api/video-manual')&&method==='GET')return json((await env.DB.prepare('SELECT * FROM video_manuals '+(isManage?'':'WHERE published=1 ')+'ORDER BY pinned DESC,created_at DESC').all()).results);
+ if(path===base&&method==='POST'){
+ const size=Number(request.headers.get('content-length'));if(!size||size>90*1024*1024)return fail('動画は90MB以下にしてください',413);
+ if(request.headers.get('content-type')!=='video/mp4')return fail('MP4のみ対応しています',415);
+ const id=crypto.randomUUID();await env.MANUAL_VIDEOS.put(id,request.body,{httpMetadata:{contentType:'video/mp4'}});
+ try{await env.DB.prepare('INSERT INTO video_manuals(id,title,description,category,published,pinned,size) VALUES(?,?,?,?,0,0,?)').bind(id,'新規動画','','その他',size).run();}catch(e){await env.MANUAL_VIDEOS.delete(id);throw e;}return json({ok:true,id});}
+ const m=path.match(/^\/api\/(admin\/)?video-manual\/([a-f0-9-]{36})$/);if(!m)return fail('not found',404);const id=m[2];const v=await env.DB.prepare('SELECT * FROM video_manuals WHERE id=?').bind(id).first();if(!v||(!isManage&&!v.published))return fail('動画がありません',404);
+ if(isManage&&method==='PATCH'){const b=await request.json();const title=String(b.title||'').trim().slice(0,120);if(!title)return fail('タイトルを入力してください',400);await env.DB.prepare('UPDATE video_manuals SET title=?,description=?,category=?,published=?,pinned=? WHERE id=?').bind(title,String(b.description||'').slice(0,2000),String(b.category||'その他').slice(0,60),b.published===true?1:0,b.pinned===true?1:0,id).run();return json({ok:true});}
+ if(isManage&&method==='DELETE'){await env.DB.prepare('DELETE FROM video_manuals WHERE id=?').bind(id).run();await env.MANUAL_VIDEOS.delete(id);return json({ok:true});}
+ if(method==='GET'){const h=new Headers({'content-type':'video/mp4','cache-control':'private, no-store','accept-ranges':'bytes','x-content-type-options':'nosniff'});const range=request.headers.get('range');let opts={},status=200;if(range){const r=range.match(/^bytes=(\d*)-(\d*)$/);if(!r||(!r[1]&&!r[2]))return new Response(null,{status:416,headers:{'content-range':'bytes */'+v.size}});const start=r[1]?Number(r[1]):Math.max(0,v.size-Number(r[2]));const end=r[1]&&r[2]?Math.min(v.size-1,Number(r[2])):v.size-1;if(start>end||start>=v.size)return new Response(null,{status:416,headers:{'content-range':'bytes */'+v.size}});opts={range:{offset:start,length:end-start+1}};h.set('content-range',`bytes ${start}-${end}/${v.size}`);h.set('content-length',String(end-start+1));status=206;}else h.set('content-length',String(v.size));const obj=await env.MANUAL_VIDEOS.get(id,opts);if(!obj)return fail('動画がありません',404);return new Response(obj.body,{status,headers:h});}return fail('method',405);
+}
+function videoManualPage(manage){return `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>動画マニュアル</title><style>body{font:16px system-ui;background:#edf1f6;color:#102b46;margin:20px}main{max-width:800px;margin:auto}section{background:white;padding:16px;border-radius:12px;margin:12px 0}input,textarea,button,select{font:inherit;padding:10px;margin:5px 0;max-width:100%;box-sizing:border-box}input:not([type=checkbox]),textarea,select{width:100%}button{background:#102b46;color:white;border:0;border-radius:8px}video{width:100%;max-height:360px}label{display:block}a{color:#102b46}</style><main><small>LOMITA POLICE / ${APP_VERSION}</small><h1>動画マニュアル${manage?'管理':''}</h1><a href="${manage?'/admin':'/trainee'}">戻る</a><p>困ったときに確認できる動画一覧</p><p id="msg" role="status"></p>${manage?'<section><h2>動画登録</h2><input type="file" id="file" accept="video/mp4,.mp4"><button id="upload">アップロード（90MB以下）</button></section><section><h2>研修生の閲覧許可</h2><div id="access"></div></section>':''}<input id="search" placeholder="動画を検索"><select id="category"><option value="">すべてのカテゴリー</option></select><div id="list"></div></main><script>const manage=${manage},base=manage?'/api/admin/video-manual':'/api/video-manual',el=id=>document.getElementById(id);let rows=[];function node(tag,text,parent){const n=document.createElement(tag);if(text!==null)n.textContent=text;parent.append(n);return n}async function api(url,opts){const r=await fetch(url,opts);const d=await r.json();if(!r.ok)throw Error(d.error||'通信エラー');return d}function err(e){el('msg').textContent=e.message}function render(){const list=el('list');list.replaceChildren();for(const v of rows.filter(v=>(!el('category').value||v.category===el('category').value)&&(v.title+' '+v.description).includes(el('search').value))){const c=node('section',null,list);node('h2',(v.pinned?'★ ':'')+v.title,c);node('p',v.category+' / '+v.description,c);const video=node('video',null,c);video.controls=true;video.preload='none';video.playsInline=true;video.src=base+'/'+v.id;if(manage){const fields={};for(const k of ['title','category','description','published','pinned']){const l=node('label',({title:'タイトル',category:'カテゴリー',description:'説明',published:'公開',pinned:'上部固定'})[k],c);const x=node(k==='description'?'textarea':'input',null,l);if(k==='published'||k==='pinned'){x.type='checkbox';x.checked=!!v[k]}else x.value=v[k];fields[k]=x}node('button','保存',c).onclick=async()=>{try{const b={};for(const k in fields)b[k]=fields[k].type==='checkbox'?fields[k].checked:fields[k].value;await api(base+'/'+v.id,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify(b)});await load()}catch(e){err(e)}};node('button','削除',c).onclick=async()=>{if(confirm('削除しますか？'))try{await api(base+'/'+v.id,{method:'DELETE'});await load()}catch(e){err(e)}}}}}async function load(){rows=await api(base);const old=el('category').value;el('category').replaceChildren(new Option('すべてのカテゴリー',''));for(const c of new Set(rows.map(v=>v.category)))el('category').add(new Option(c,c));el('category').value=old;render()}el('search').oninput=render;el('category').onchange=render;if(manage){el('upload').onclick=async()=>{const f=el('file').files[0];if(!f||!f.name.toLowerCase().endsWith('.mp4')||f.size>90*1024*1024)return err(Error('90MB以下のMP4を選択してください'));el('upload').disabled=true;try{el('msg').textContent='アップロード中…';await api(base,{method:'POST',headers:{'content-type':'video/mp4'},body:f});el('msg').textContent='登録しました。タイトルを編集して公開してください。';await load()}catch(e){err(e)}finally{el('upload').disabled=false}};api(base+'/access').then(rows=>{for(const p of rows){const l=node('label',p.player_name+' ',el('access'));const x=node('input',null,l);x.type='checkbox';x.checked=!!p.allowed;x.onchange=async()=>{x.disabled=true;try{await api(base+'/access',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:p.id,allowed:x.checked})})}catch(e){x.checked=!x.checked;err(e)}finally{x.disabled=false}}}}).catch(err)}load().catch(err);</script></html>`;}
+
 async function handle(request, env, ctx) {
  const url=new URL(request.url), path=url.pathname, method=request.method;
  const adminPass=env.ADMIN_PASSWORD || "";
@@ -8857,6 +8879,7 @@ async function handle(request, env, ctx) {
  const getAdminRole=async()=>{const account=await getAdminAccount();return account?.role||null};
  const isAdmin=async()=>Boolean(await getAdminRole());
  const isOwnerAdmin=async()=>await getAdminRole()==="owner";
+ if(/^\/(?:api\/)?(?:admin\/)?video-manual(?:\/|$)/.test(path)){try{return await videoManual(request,env,path,method,await isOwnerAdmin(),await isAdmin());}catch(e){console.error('video manual',String(e));return json({error:'動画マニュアルの処理に失敗しました'},500);}}
  if(path==="/api/maintenance" && method==="GET"){
    return json(await getMaintenanceState(env));
  }
