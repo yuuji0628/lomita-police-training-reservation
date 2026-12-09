@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.19.0";
+const APP_VERSION="3.19.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["動画マニュアル機能を追加","管理者による動画登録・公開管理と研修生の閲覧許可に対応","カテゴリー検索・上部固定・システム内再生に対応"];
+const APP_CHANGELOG=["研修生ポータルの動画マニュアル導線と余白を改善","プロフィールとログアウトの配置を整理"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -4294,6 +4294,18 @@ textarea{min-height:90px}
 #traineeSection .traineeCompactDeadline{font-size:12px!important;padding:5px 0}#traineeSection .traineeCompactBar{height:8px!important;margin:9px 0!important}#traineeSection .traineeCompactBar .fill{height:100%!important;background:#315a82!important;display:block!important}
 #traineeSection .traineeCompactStatuses span{font-size:10px!important;padding:3px 6px!important}
 #traineeSection .traineeCompactDetails summary{font-size:13px!important;min-height:36px!important;padding:9px!important}
+
+#traineeApp .portalAccount191{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:12px 0!important}
+#traineeApp .portalAccountIdentity191{flex:1 1 100px;min-width:0;overflow-wrap:anywhere}
+#traineeApp .portalAccountActions191{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+#traineeApp .portalAccountActions191 .btn{min-height:40px;font-size:12px!important;padding:8px 10px!important;white-space:nowrap}
+#traineeApp .portalManual191{display:flex;align-items:center;gap:12px;background:#fff;border:1px solid #d5dfeb;border-radius:12px;padding:12px;margin:0 0 16px;color:#102b46;text-decoration:none;box-sizing:border-box;width:100%}
+#traineeApp .portalManualIcon191{display:grid;place-items:center;background:#102b46;color:white;border-radius:10px;width:48px;height:48px;flex:0 0 48px}
+#traineeApp .portalManualText191{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+#traineeApp .portalManualText191 strong{font-size:16px;line-height:1.4}
+#traineeApp .portalManualText191 small{font-size:12px;color:#526579;line-height:1.5;overflow-wrap:anywhere}
+#traineeApp .portalManualArrow191{font-size:26px;color:#64748b;line-height:1}
+#traineeApp .portalManual191:focus-visible{outline:3px solid #b89540;outline-offset:2px}
 </style></head><body>${body}<script>${script}</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8"}});
 
 
@@ -4346,11 +4358,13 @@ const PUBLIC_BODY = `
   </div>
 
   <div id="loggedInView" style="display:none">
-    <div class="between">
-      <div class="section" style="margin-top:8px">研修記録</div>
-      <button id="traineeLogoutBtn" class="btn small" type="button">ログアウト</button>
+    <div class="compactUserRow portalAccount191">
+      <div class="portalAccountIdentity191"><div id="portalPlayerName191" class="compactUserName">読み込み中…</div><div class="compactUserSub">ログイン中</div></div>
+      <div class="portalAccountActions191"><button class="btn small" type="button" onclick="editPlayerName()">名前変更</button><button id="traineeLogoutBtn" class="btn small" type="button" onclick="traineeLogout()">ログアウト</button></div>
     </div>
-    <a class="btn" href="/video-manual">動画マニュアル</a><div id="mySummary"></div>
+    <a class="portalManual191" href="/video-manual"><span class="portalManualIcon191" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z" fill="currentColor" stroke="none"/></svg></span><span class="portalManualText191"><strong>動画マニュアル</strong><small>操作方法や困ったときの確認はこちら</small></span><span class="portalManualArrow191" aria-hidden="true">›</span></a>
+    <div class="section">研修記録</div>
+    <div id="mySummary"></div>
     <div id="trainingLimitNotice" class="trainingLimitNotice">
       <div class="trainingLimitTitle">⚠️ 研修修了期限</div>
       <div id="trainingLimitText">オリエンテーション実施後、30日以内に全研修を修了してください。</div>
@@ -5106,11 +5120,8 @@ async function loadMyPage(){
  const summaryEl=document.getElementById('mySummary');
  summaryEl.classList.add('compactSummary');
  if(!String(d.profile.player_name||'').trim())openRequiredPlayerName();
+ document.getElementById('portalPlayerName191').textContent=d.profile.player_name||'プレイヤー名未登録';
  summaryEl.innerHTML=
-  '<div class="compactUserRow">'+
-    '<div><div class="compactUserName">'+esc(d.profile.player_name||'プレイヤー名未登録')+'</div><div class="compactUserSub">ログイン中</div></div>'+
-    '<button class="btn small playerNameEditBtn" type="button" onclick="editPlayerName()">名前変更</button>'+
-  '</div>'+
   '<div class="dashboardProgressBox">'+
     '<div class="dashboardProgressHead"><div class="dashboardProgressTitle">研修進捗表</div></div>'+
     '<div id="trainingProgressList" class="trainingProgressGrid"><div class="empty">進捗を読み込み中...</div></div>'+
