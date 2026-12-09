@@ -18,5 +18,11 @@
       "0 * * * *",
       "*/5 * * * *"
     ]
-  }
+  },
+  "r2_buckets": [
+    {
+      "binding": "MANUAL_VIDEOS",
+      "bucket_name": "lomita-police-manual-videos"
+    }
+  ]
 }
