@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.19.1";
+const APP_VERSION="3.20.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["研修生ポータルの動画マニュアル導線と余白を改善","プロフィールとログアウトの配置を整理"];
+const APP_CHANGELOG=["教官間引き継ぎ記録を追加","研修終了時の引き継ぎ入力と確認・解決管理を追加"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -1579,6 +1579,11 @@ async function runTrainingDeadlineNotices(env){
   }
 }
 
+async function ensureHandoff320(env){
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS handoff320(id INTEGER PRIMARY KEY AUTOINCREMENT,profile_id INTEGER NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,training TEXT NOT NULL DEFAULT '',level TEXT NOT NULL,memo TEXT NOT NULL,important INTEGER NOT NULL DEFAULT 0,resolved_at TEXT,resolved_by TEXT)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS handoff_reads320(handoff_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,PRIMARY KEY(handoff_id,actor_id))").run();
+}
+function handoffValues(b){return [String(b.level||'').slice(0,40),String(b.memo||'').trim().slice(0,5000),b.important===true?1:0];}
 async function ensureHandoff3171(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS handoff_history3171(id INTEGER PRIMARY KEY AUTOINCREMENT,profile_id INTEGER NOT NULL,actor TEXT NOT NULL,at TEXT NOT NULL,memo TEXT NOT NULL)").run();
 }
@@ -6856,6 +6861,7 @@ const isFinalExam=isFinalEmploymentExamName(x.title);
      '<div class="field"><label>状態</label>'+renderReservationStatusButtons(x.id,x.status,x.title)+'</div>'+
      '<div class="field"><label>担当教官</label><select id="reservationInstructor_'+x.id+'">'+instructorOptions+'</select></div>'+
      examBox+
+     '<details class="card"><summary>研修終了時の引き継ぎ（任意）</summary>'+handoffForm320(x.id)+'</details>'+
      (overdue && futureAlternatives.length
        ?'<button class="btn dark" style="width:100%;margin-bottom:8px" type="button" onclick="reapproveReservationFromList('+Number(x.id)+')">別候補で再承認</button>'
        :'')+
@@ -7075,7 +7081,7 @@ async function saveReservationFromList(id){
    const r=await fetch('/api/admin/reservations/'+id,{
      method:'PATCH',
      headers:auth(),
-     body:JSON.stringify({status,assigned_instructor,confirmed_preference,exam_result,exam_score})
+     body:JSON.stringify({status,assigned_instructor,confirmed_preference,exam_result,exam_score,handoff:handoffInput320(id)})
    });
    const d=await r.json().catch(()=>({}));
    if(!r.ok){
@@ -7540,9 +7546,15 @@ async function loadTraineeRecordDetail(id){
    }).join(''):'<div class="empty">履歴はまだありません。</div>');
 
  const handoffHistory='<details class="card"><summary>引き継ぎメモ更新履歴（最新30件）</summary>'+((d.handoff_history||[]).map(x=>'<div style="padding:8px;border-bottom:1px solid #ddd"><b>'+esc(x.actor)+'</b><div class="sub">'+esc(new Date(x.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}))+'</div><div style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(x.memo||'（メモを消去）')+'</div></div>').join('')||'<div class="empty">更新履歴なし</div>')+'</details>';
- view.innerHTML=summaryHtml+attentionHtml+memoHtml+handoffHistory+historyHtml;
+ const hpid=Number(p.id), hs=d.handoffs||[];
+ const hhtml='<div class="section">教官間引き継ぎ（未確認 '+hs.filter(x=>!x.seen).length+'件）</div>'+hs.map(x=>'<div class="card" style="border-left:4px solid '+(x.important&&!x.resolved_at?'#b45309':'#aab8c7')+'"><b>'+esc(x.actor)+' / '+esc(x.training||'個別記録')+'</b><div class="sub">'+esc(new Date(x.at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}))+' / '+(x.seen?'確認済み':'未確認')+'</div><div>'+esc(x.level)+(x.important?' ・重要':'')+'</div><div style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(x.memo)+'</div><div class="sub">'+esc(x.readers||'確認者なし')+'</div>'+(x.resolved_at?'<div class="sub">解決済み：'+esc(x.resolved_by)+' / '+esc(x.resolved_at)+'</div>':'<button class="btn small" onclick="handoffAction320('+hpid+','+Number(x.id)+',1)">解決済みにする</button>')+(!x.seen?'<button class="btn small" onclick="handoffAction320('+hpid+','+Number(x.id)+',0)">確認済みにする</button>':'')+'</div>').join('')+'<div class="card">'+handoffForm320('record')+'<button class="btn primary" onclick="addHandoff320('+hpid+')">引き継ぎを追加</button></div>';
+ view.innerHTML=summaryHtml+hhtml+attentionHtml+memoHtml+handoffHistory+historyHtml;
 }
 
+function handoffForm320(id){return '<div class="field"><label>習熟度（任意）</label><select id="hlevel_'+id+'"><option value="">未選択</option><option>良好・問題なし</option><option>一部復習が必要</option><option>重点指導が必要</option></select></div><div class="field"><label>指導項目</label>'+['無線・報告','基本操作','警察業務','判断力','コミュニケーション','規則'].map(t=>'<label style="display:inline-block;margin:4px"><input type="checkbox" name="htags_'+id+'" value="'+t+'">'+t+'</label>').join('')+'</div><textarea id="hmemo_'+id+'" rows="3" maxlength="3000" placeholder="引き継ぎ・次回確認事項"></textarea><label><input type="checkbox" id="himportant_'+id+'">重要事項</label>';}
+function handoffInput320(id){const tags=[...document.querySelectorAll('input[name="htags_'+id+'"]:checked')].map(x=>x.value);return {level:document.getElementById('hlevel_'+id)?.value||'',memo:[tags.join('・'),document.getElementById('hmemo_'+id)?.value||''].filter(Boolean).join(' / '),important:!!document.getElementById('himportant_'+id)?.checked};}
+async function handoffAction320(pid,hid,resolve){if(resolve&&!confirm('課題を解決済みにしますか？'))return;const r=await fetch('/api/admin/trainee-records/'+pid+'/handoff320/'+hid+'/'+(resolve?'resolve':'read'),{method:'POST',headers:auth()});if(!r.ok){alert('保存できませんでした');return}await loadTraineeRecordDetail(pid);}
+async function addHandoff320(pid){const r=await fetch('/api/admin/trainee-records/'+pid+'/handoff320',{method:'POST',headers:auth(),body:JSON.stringify(handoffInput320('record'))});if(!r.ok){alert('保存できませんでした。入力内容を確認してください');return}await loadTraineeRecordDetail(pid);}
 async function saveTraineeHandoffMemo(id){
  const memo=String(document.getElementById('recordHandoffMemo')?.value||'').trim();
  const r=await fetch('/api/admin/trainee-records/'+Number(id)+'/handoff',{method:'PATCH',headers:auth(),body:JSON.stringify({memo})});
@@ -10534,7 +10546,25 @@ async function handle(request, env, ctx) {
 
    await ensureHandoff3171(env);
    const handoff_history=(await env.DB.prepare("SELECT actor,at,memo FROM handoff_history3171 WHERE profile_id=? ORDER BY id DESC LIMIT 30").bind(id).all()).results||[];
-   return json({ok:true,profile,history,stats,cycle_info,requirements,handoff_history});
+   await ensureHandoff320(env);
+   const actor=await getAdminAccount();
+   const handoffs=(await env.DB.prepare("SELECT h.*, EXISTS(SELECT 1 FROM handoff_reads320 r WHERE r.handoff_id=h.id AND r.actor_id=?) AS seen,(SELECT group_concat(r.actor || ' / ' || r.at, ' | ') FROM handoff_reads320 r WHERE r.handoff_id=h.id) AS readers FROM handoff320 h WHERE profile_id=? ORDER BY (important=1 AND resolved_at IS NULL) DESC,id DESC LIMIT 100").bind(actor.id,id).all()).results||[];
+   return json({ok:true,profile,history,stats,cycle_info,requirements,handoff_history,handoffs});
+ }
+ const h320=path.match(/^\/api\/admin\/trainee-records\/(\d+)\/handoff320(?:\/(\d+)\/(read|resolve))?$/);
+ if(h320 && method==='POST'){
+   const actor=await getAdminAccount();if(!actor)return json({error:'ログインが必要です'},401);
+   await ensureHandoff320(env);await ensureTraineeProfiles(env);
+   const pid=Number(h320[1]),name=String(actor.display_name||actor.username||'教官'),at=new Date().toISOString();
+   if(!await env.DB.prepare('SELECT id FROM trainee_profiles WHERE id=?').bind(pid).first())return json({error:'研修生が見つかりません'},404);
+   if(h320[2]){
+     const hid=Number(h320[2]);if(!await env.DB.prepare('SELECT id FROM handoff320 WHERE id=? AND profile_id=?').bind(hid,pid).first())return json({error:'記録が見つかりません'},404);
+     if(h320[3]==='read')await env.DB.prepare('INSERT OR IGNORE INTO handoff_reads320 VALUES(?,?,?,?)').bind(hid,actor.id,name,at).run();
+     else await env.DB.prepare('UPDATE handoff320 SET resolved_at=?,resolved_by=? WHERE id=? AND resolved_at IS NULL').bind(at,name,hid).run();
+   }else{
+     const b=await request.json().catch(()=>({})),[level,memo,important]=handoffValues(b);if(!memo&&!level)return json({error:'内容を入力してください'},400);
+     await env.DB.prepare('INSERT INTO handoff320(profile_id,actor,at,level,memo,important) VALUES(?,?,?,?,?,?)').bind(pid,name,at,level,memo,important).run();
+   }return json({ok:true});
  }
  let traineeHandoffMatch=path.match(/^\/api\/admin\/trainee-records\/(\d+)\/handoff$/);
  if(traineeHandoffMatch && method==="PATCH"){
@@ -11412,13 +11442,26 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
      ].join("-");
    }
 
-   if(completedAt){
-     await env.DB.prepare("UPDATE reservations SET status=?,assigned_instructor=?,confirmed_date=?,confirmed_time=?,confirmed_preference=?,completed_at=?,exam_result=?,exam_score=? WHERE id=?")
-       .bind(b.status,assigned,confirmedDate,confirmedTime,confirmedPref,completedAt,(judgementExam||patrolPracticalExam)?examResult:"",finalExam?examScore:null,reservationId).run();
-   }else{
-     await env.DB.prepare("UPDATE reservations SET status=?,assigned_instructor=?,confirmed_date=?,confirmed_time=?,confirmed_preference=?,exam_result=?,exam_score=? WHERE id=?")
-       .bind(b.status,assigned,confirmedDate,confirmedTime,confirmedPref,(judgementExam||patrolPracticalExam)?examResult:"",finalExam?examScore:null,reservationId).run();
+   const updates=[];
+   if(b.handoff && ['completed','retake'].includes(b.status)){
+     const [level,memo,important]=handoffValues(b.handoff);
+     if(level||memo||important){
+       await ensureHandoff320(env);await ensureTraineeProfiles(env);
+       const actor=await getAdminAccount();if(!actor)return json({error:'ログインが必要です'},401);
+       const profiles=(await env.DB.prepare("SELECT id FROM trainee_profiles WHERE discord_id=? AND trim(COALESCE(discord_id,''))<>''").bind(String(before.discord_id||'')).all()).results||[];
+       if(profiles.length!==1)return json({error:'引き継ぎ先の研修生を特定できません。カルテを確認してください'},409);
+       updates.push(env.DB.prepare('INSERT INTO handoff320(profile_id,actor,at,training,level,memo,important) VALUES(?,?,?,?,?,?,?)').bind(profiles[0].id,String(actor.display_name||actor.username||'教官'),new Date().toISOString(),String(before.title||'研修'),level,memo,important));
+     }
    }
+   if(completedAt){
+     updates.push(env.DB.prepare("UPDATE reservations SET status=?,assigned_instructor=?,confirmed_date=?,confirmed_time=?,confirmed_preference=?,completed_at=?,exam_result=?,exam_score=? WHERE id=?")
+       .bind(b.status,assigned,confirmedDate,confirmedTime,confirmedPref,completedAt,(judgementExam||patrolPracticalExam)?examResult:"",finalExam?examScore:null,reservationId));
+   }else{
+     updates.push(env.DB.prepare("UPDATE reservations SET status=?,assigned_instructor=?,confirmed_date=?,confirmed_time=?,confirmed_preference=?,exam_result=?,exam_score=? WHERE id=?")
+       .bind(b.status,assigned,confirmedDate,confirmedTime,confirmedPref,(judgementExam||patrolPracticalExam)?examResult:"",finalExam?examScore:null,reservationId));
+   }
+
+   await env.DB.batch(updates);
 
    let dmResult={ok:false,skipped:true};
    const oldDate=String(before.confirmed_date||"");
