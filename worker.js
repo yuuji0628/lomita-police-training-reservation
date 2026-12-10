@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.20.0";
+const APP_VERSION="3.20.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["教官間引き継ぎ記録を追加","研修終了時の引き継ぎ入力と確認・解決管理を追加"];
+const APP_CHANGELOG=["本採用試験の合格者チャンネル通知を修正","合格通知の再送とエラー表示を追加"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -345,7 +345,7 @@ async function sendExamPassDiscordNotification(env,reservationId){
   if(already)return {ok:true,skipped:true,reason:"already_sent"};
 
   const row=await env.DB.prepare(`
-    SELECT r.id,r.player_name,r.assigned_instructor,r.completed_at,
+    SELECT r.id,r.status,r.player_name,r.assigned_instructor,r.completed_at,
            r.confirmed_date,r.confirmed_time,r.exam_result,r.exam_score,
            COALESCE(t.title,'試験') AS training_title
     FROM reservations r
@@ -357,10 +357,10 @@ async function sendExamPassDiscordNotification(env,reservationId){
 
   const result=String(row.exam_result||"").trim().toLowerCase();
   const passValues=new Set(["pass","passed","合格","ok","success"]);
-  if(!passValues.has(result))return {ok:false,skipped:true,reason:"not_pass"};
+  if(row.status!=="completed" || !passValues.has(result))return {ok:false,skipped:true,reason:"not_pass"};
 
   const trainingTitle=String(row.training_title||"").trim();
-  if(!trainingTitle.includes("本採用試験")){
+  if(!isFinalEmploymentExamTitle(trainingTitle)){
     return {ok:false,skipped:true,reason:"not_final_recruitment_exam"};
   }
 
@@ -381,7 +381,7 @@ async function sendExamPassDiscordNotification(env,reservationId){
     `**担当教官：** ${String(row.assigned_instructor||"未設定")}`,
     `**合格日時：** ${passedAt}`,
     `**予約ID：** ${Number(row.id||0)}`
-  ].join("\\n");
+  ].join("\n");
 
   const r=await fetch(webhook,{
     method:"POST",
@@ -399,6 +399,10 @@ async function sendExamPassDiscordNotification(env,reservationId){
   ).bind(Number(reservationId)).run();
 
   return {ok:true,sent:true};
+}
+
+async function safeExamPassNotify(env,id){
+  try{return await sendExamPassDiscordNotification(env,id)}catch(e){console.error("exam pass notification failed",id);return {ok:false,reason:"send_or_log_failed"};}
 }
 
 async function ensureSystemSettings(env){
@@ -6719,6 +6723,7 @@ async function loadReservationControl(){
        (x.exam_result?(' ／ 判定：'+(x.exam_result==='pass'?'合格':'不合格')):(isPatrolPracticalExamName(x.title||'')&&x.status==='completed'?' ／ 判定：合格':''))+
        ((x.exam_score===null||x.exam_score===undefined)?'':' ／ 得点：'+esc(String(x.exam_score))+'点')+
        '</div>'+
+       (isFinalEmploymentExamName(x.title)&&x.exam_result==='pass'?'<button type="button" class="btn small" onclick="retryExamPassNotification('+Number(x.id)+')">合格通知を再送</button>':'')+
        '<button type="button" class="btn small danger undoCompletedBtn" data-id="'+x.id+'" data-kind="'+undoKind+'" style="margin-top:9px">'+undoLabel+'</button>'+
        '</div>';
    },'受講済み履歴はありません。','completedHistory');
@@ -7039,6 +7044,8 @@ async function reapproveReservationFromList(id){
  }
 }
 
+function examNotifyMessage(d){return d.reason==='no_webhook'?'合格通知用Webhookが未設定です':d.reason==='already_sent'?'送信済みです（重複送信なし）':d.status?'Discord送信エラー：HTTP '+d.status:'合格通知を送信できませんでした：'+(d.reason||'不明');}
+async function retryExamPassNotification(id){if(!confirm('合格者チャンネルへの通知を確認・再送しますか？'))return;try{const r=await fetch('/api/admin/reservations/'+id+'/exam-pass-notify',{method:'POST',headers:auth()});const d=await r.json();alert(d.sent?'合格通知を送信しました。':examNotifyMessage(d));}catch(e){alert('通信エラー');}}
 async function saveReservationFromList(id){
  const statusEl=document.getElementById('reservationStatus_'+id);
  const instructorEl=document.getElementById('reservationInstructor_'+id);
@@ -7088,6 +7095,7 @@ async function saveReservationFromList(id){
      alert((d.error||'変更できませんでした')+(d.detail?'\n'+d.detail:''));
      return;
    }
+   if(d.exam_pass_notification && !d.exam_pass_notification.ok)alert("研修結果は保存済みです。"+examNotifyMessage(d.exam_pass_notification));
    await loadReservationControl();
    await loadAdmin();
  }catch(e){
@@ -10324,7 +10332,6 @@ async function handle(request, env, ctx) {
    if(body.length>10000)return json({error:"研修ポリシー本文が長すぎます"},400);
    await ensureTrainingPolicy(env);
    await env.DB.prepare("UPDATE training_policy SET body=?,updated_at=CURRENT_TIMESTAMP WHERE id=1").bind(body).run();
-   try{await sendExamPassDiscordNotification(env,id)}catch(_){}
    return json({ok:true});
  }
 
@@ -11228,6 +11235,12 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
    const {results}=await env.DB.prepare("SELECT * FROM reservations WHERE training_id=? ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'reserved' THEN 1 ELSE 2 END, created_at").bind(Number(m[1])).all(); return json(results);
  }
 
+ const examRetryMatch=path.match(/^\/api\/admin\/reservations\/(\d+)\/exam-pass-notify$/);
+ if(examRetryMatch && method==="POST"){
+   if(!(await isAdmin()))return json({error:"unauthorized"},401);
+   const result=await safeExamPassNotify(env,Number(examRetryMatch[1]));
+   return json(result,result.ok?200:409);
+ }
  let undoCompletedMatch=path.match(/^\/api\/admin\/reservations\/(\d+)\/undo-completed$/);
  if(undoCompletedMatch && method==="POST"){
    if(!(await isAdmin()))return json({error:"unauthorized"},401);
@@ -11463,6 +11476,7 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
 
    await env.DB.batch(updates);
 
+   const examPassNotification=finalExam && examResult==="pass" && b.status==="completed" ? await safeExamPassNotify(env,reservationId):null;
    let dmResult={ok:false,skipped:true};
    const oldDate=String(before.confirmed_date||"");
    const oldTime=String(before.confirmed_time||"");
@@ -11563,6 +11577,7 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
      exam_result:(judgementExam||patrolPracticalExam)?examResult:"",
      exam_score:finalExam?examScore:null,
      reapproved:reapproveAlternative && reservedDetailsChanged,
+     exam_pass_notification:examPassNotification,
      dm_sent:!!dmResult.ok,
      dm_skipped:!!dmResult.skipped
    });
