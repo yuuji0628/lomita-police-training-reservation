@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.20.1";
+const APP_VERSION="3.21.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["本採用試験の合格者チャンネル通知を修正","合格通知の再送とエラー表示を追加"];
+const APP_CHANGELOG=["本採用試験管理・操作記録を追加"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -324,6 +324,13 @@ const DEFAULT_TRAINING_POLICY=`【LOMITA POLICE 研修ポリシー】
 
 
 
+async function ensureExamAudit321(env){
+ await env.DB.prepare(`CREATE TABLE IF NOT EXISTS exam_audit321(id INTEGER PRIMARY KEY AUTOINCREMENT,reservation_id INTEGER NOT NULL, actor TEXT NOT NULL, actor_key TEXT NOT NULL, at TEXT NOT NULL, old_result TEXT, new_result TEXT, old_score INTEGER,new_score INTEGER,reason TEXT,player TEXT,title TEXT)`).run();
+}
+function examAuditStatement321(env,id,actor,before,result,score,reason){
+ return env.DB.prepare('INSERT INTO exam_audit321(reservation_id,actor,actor_key,at,old_result,new_result,old_score,new_score,reason,player,title) VALUES(?,?,?,?,?,?,?,?,?,?,?)').bind(id,String(actor.display_name||actor.name||actor.username||'記録なし'),String(actor.discord_user_id||((actor.username?'account:':'instructor:')+actor.id)),new Date().toISOString(),String(before.exam_result||''),result,before.exam_score??null,score,reason,String(before.player_name||''),String(before.title||''));
+}
+function examTime321(at){return at?new Date(at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo',hour12:false})+' JST':'記録なし';}
 async function ensureExamPassNotificationLog(env){
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS exam_pass_notification_log(
@@ -364,14 +371,9 @@ async function sendExamPassDiscordNotification(env,reservationId){
     return {ok:false,skipped:true,reason:"not_final_recruitment_exam"};
   }
 
-  const jst=new Date(Date.now()+9*60*60*1000);
-  const y=jst.getUTCFullYear();
-  const m=String(jst.getUTCMonth()+1).padStart(2,"0");
-  const d=String(jst.getUTCDate()).padStart(2,"0");
-  const hh=String(jst.getUTCHours()).padStart(2,"0");
-  const mm=String(jst.getUTCMinutes()).padStart(2,"0");
-  const passedAt=`${y}-${m}-${d} ${hh}:${mm} JST`;
-
+  await ensureExamAudit321(env);
+  const audit=await env.DB.prepare("SELECT actor,at FROM exam_audit321 WHERE reservation_id=? AND new_result='pass' AND COALESCE(old_result,'')<>'pass' ORDER BY id DESC LIMIT 1").bind(Number(reservationId)).first();
+  const passedAt=examTime321(audit?.at);
   const content=[
     "📋 **本採用試験 合格記録**",
     "",
@@ -379,7 +381,8 @@ async function sendExamPassDiscordNotification(env,reservationId){
     `**試験：** ${String(row.training_title||"試験")}`,
     `**点数：** ${row.exam_score===null||row.exam_score===undefined||row.exam_score===""?"未入力":String(row.exam_score)+"点"}`,
     `**担当教官：** ${String(row.assigned_instructor||"未設定")}`,
-    `**合格日時：** ${passedAt}`,
+    `**合格処理者：** ${audit?.actor||"記録なし"}`,
+    `**合格処理日時：** ${passedAt}`,
     `**予約ID：** ${Number(row.id||0)}`
   ].join("\n");
 
@@ -5301,6 +5304,7 @@ const ADMIN_BODY = `
 <button id="availabilityMenu224" class="btn" type="button" onclick="openAvailabilityFromMenu()"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18 M12 13v6 M9 16h6"/></svg><span>空き時間登録</span></button>
 <button id="tabCalendar" class="btn" type="button" onclick="showAdminSection('calendar')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18v15H3z M7 3v6 M17 3v6 M3 11h18"/></svg><span>教官カレンダー</span></button>
 <button id="tabRecords" class="btn" type="button" onclick="showAdminSection('records')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5"/></svg><span>研修生カルテ</span></button>
+<button id="tabExam321" class="btn" type="button" onclick="showAdminSection('exam321')">本採用試験管理</button>
 <div class="dashGroup163">登録・管理</div>
 <button id="tabPrograms" class="btn" type="button" onclick="showAdminSection('programs')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7v14H3z M14 5h7v14h-7z M12 5v14"/></svg><span>研修プログラム</span></button>
 <button id="tabInstructors" class="btn" type="button" onclick="showAdminSection('instructors')"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M9 12l2 2 4-4"/></svg><span>教官管理</span></button>
@@ -5309,6 +5313,7 @@ const ADMIN_BODY = `
 <button id="tabGraduates" class="btn" type="button" onclick="showAdminSection('graduates')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 8l10-5 10 5-10 5z M6 10v7l6 3 6-3v-7"/></svg><span>全研修修了者・統計</span></button>
 </div>
 
+  <div id="exam321Section" style="display:none"><div class="section">本採用試験管理</div><div class="card"><input id="exam321Search" placeholder="氏名・教官・処理者・日付" oninput="renderExam321()"><select id="exam321Filter" onchange="renderExam321()"><option value="">全判定</option><option value="pass">合格</option><option value="fail">不合格</option></select><button class="btn" onclick="loadExam321()">更新</button><button class="btn" onclick="csvExam321()">CSV出力</button><div id="exam321Rows"></div></div><div class="card"><details><summary>操作履歴（最新500件）</summary><div id="exam321Audit"></div></details></div></div>
   <div id="graduatesSection" style="display:none">
    <div class="section">全研修修了者・統計</div>
    <div class="card"><div class="grid2"><div class="field"><label>修了日 開始</label><input id="gradFrom" type="date" onchange="renderGraduates()"></div><div class="field"><label>修了日 終了</label><input id="gradTo" type="date" onchange="renderGraduates()"></div></div>
@@ -6505,7 +6510,14 @@ function updateTraineeFilterBar(){
  label.textContent='表示中：'+(traineeFilterLabels[traineeDashboardFilter]||'絞り込み');
 }
 
+let exam321Data={rows:[],audit:[]};
+async function loadExam321(){try{const r=await fetch('/api/admin/exam321',{headers:auth()});if(!r.ok)throw Error('取得失敗');exam321Data=await r.json();renderExam321();}catch(e){document.getElementById('exam321Rows').textContent=e.message;}}
+function exam321Date(x){return x?new Date(x).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo',hour12:false}):'記録なし';}
+function filteredExam321(){const q=document.getElementById('exam321Search').value.toLowerCase(),f=document.getElementById('exam321Filter').value;return exam321Data.rows.filter(x=>(!f||x.exam_result===f)&&[x.player_name,x.assigned_instructor,x.actor,exam321Date(x.passed_at)].join(' ').toLowerCase().includes(q));}
+function renderExam321(){const rows=filteredExam321(),pass=rows.filter(x=>x.exam_result==='pass').length,scores=rows.filter(x=>x.exam_score!=null);document.getElementById('exam321Rows').innerHTML='<p>判定件数 '+rows.length+' ／ 合格 '+pass+' ／ 合格率 '+(rows.length?Math.round(pass/rows.length*100):0)+'% ／ 平均点 '+(scores.length?(scores.reduce((a,x)=>a+Number(x.exam_score),0)/scores.length).toFixed(1):'—')+'</p>'+rows.map(x=>'<div class="card"><b>'+esc(x.player_name)+' ／ '+(x.exam_result==='pass'?'合格':'不合格')+'</b><p>点数：'+esc(x.exam_score??'未入力')+'<br>担当：'+esc(x.assigned_instructor||'未設定')+'<br>合格処理者：'+esc(x.actor||'記録なし')+'<br>合格処理日時：'+esc(exam321Date(x.passed_at))+'<br>通知：'+(x.sent_at?'送信記録あり':'送信記録なし')+'</p>'+(x.exam_result==='pass'&&!x.sent_at?'<button class="btn" onclick="retryExamPassNotification('+Number(x.id)+')">通知再送</button>':'')+'</div>').join('');document.getElementById('exam321Audit').innerHTML=exam321Data.audit.map(x=>'<p>'+esc(exam321Date(x.at))+' ／ '+esc(x.actor)+' ／ '+esc(x.player)+'<br>'+esc(x.old_result||'未判定')+' → '+esc(x.new_result||'未判定')+' ／ '+esc(x.old_score??'—')+' → '+esc(x.new_score??'—')+'<br>理由：'+esc(x.reason||'なし')+'</p>').join('');}
+function csvExam321(){const cell=v=>{let x=String(v??'');if(/^[=+@-]/.test(x.trim()))x="'"+x;return '"'+x.replace(/"/g,'""')+'"';};const rows=[['予約ID','研修生','判定','点数','担当','合格処理者','合格処理日時','通知'],...filteredExam321().map(x=>[x.id,x.player_name,x.exam_result,x.exam_score,x.assigned_instructor,x.actor||'記録なし',exam321Date(x.passed_at),x.sent_at?'送信記録あり':'送信記録なし'])];const url=URL.createObjectURL(new Blob(['\uFEFF'+rows.map(r=>r.map(cell).join(',')).join('\\r\\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='exam-results.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 function showAdminSection(section){
+ document.getElementById('exam321Section').style.display=section==='exam321'?'block':'none';document.getElementById('tabExam321').className='btn '+(section==='exam321'?'dark':'');if(section==='exam321')loadExam321();
  const programs=section==='programs';
  const instructors=section==='instructors';
  const trainees=section==='trainees';
@@ -7088,7 +7100,7 @@ async function saveReservationFromList(id){
    const r=await fetch('/api/admin/reservations/'+id,{
      method:'PATCH',
      headers:auth(),
-     body:JSON.stringify({status,assigned_instructor,confirmed_preference,exam_result,exam_score,handoff:handoffInput320(id)})
+     body:JSON.stringify({status,assigned_instructor,confirmed_preference,exam_result,exam_score,exam_reason:examResultEl?(prompt("試験結果の変更理由（初回判定は空欄可）")||""):"",handoff:handoffInput320(id)})
    });
    const d=await r.json().catch(()=>({}));
    if(!r.ok){
@@ -9487,6 +9499,12 @@ async function handle(request, env, ctx) {
 
  if(path==="/api/admin/check") return (await isAdmin())?json({ok:true}):json({error:"unauthorized"},401);
  if(path.startsWith("/api/admin/") && !(await isAdmin())) return json({error:"unauthorized"},401);
+ if(path==='/api/admin/exam321' && method==='GET'){
+   await ensureExamAudit321(env);await ensureExamPassNotificationLog(env);await ensureReservationNotifications(env);
+   const rows=(await env.DB.prepare(`SELECT r.id,r.player_name,r.assigned_instructor,r.exam_result,r.exam_score,r.status,t.title,n.sent_at,(SELECT actor FROM exam_audit321 a WHERE a.reservation_id=r.id AND a.new_result='pass' AND COALESCE(a.old_result,'')<>'pass' ORDER BY a.id DESC LIMIT 1) actor,(SELECT at FROM exam_audit321 a WHERE a.reservation_id=r.id AND a.new_result='pass' AND COALESCE(a.old_result,'')<>'pass' ORDER BY a.id DESC LIMIT 1) passed_at FROM reservations r JOIN trainings t ON t.id=r.training_id LEFT JOIN exam_pass_notification_log n ON n.reservation_id=r.id WHERE t.title LIKE '%本採用%' AND t.title LIKE '%試験%' AND r.exam_result IN ('pass','fail') ORDER BY r.id DESC`).all()).results||[];
+   const audit=(await env.DB.prepare('SELECT * FROM exam_audit321 ORDER BY id DESC LIMIT 500').all()).results||[];
+   return json({rows,audit});
+ }
 
  if(path==="/api/admin/version-announcement" && method==="POST"){
    if((await getAdminRole())!=="owner")return json({error:"forbidden"},403);
@@ -11329,7 +11347,7 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
 
    const reservationId=Number(m[1]);
    const before=await env.DB.prepare(`
-     SELECT r.status,r.discord_id,r.player_name,r.assigned_instructor,
+     SELECT r.status,r.discord_id,r.player_name,r.assigned_instructor,r.exam_result,r.exam_score,
             r.confirmed_date,r.confirmed_time,r.confirmed_preference,
             r.preferred_date,r.preferred_time,r.preferred_date2,r.preferred_time2,r.preferred_date3,r.preferred_time3,
             t.title
@@ -11474,6 +11492,16 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
        .bind(b.status,assigned,confirmedDate,confirmedTime,confirmedPref,(judgementExam||patrolPracticalExam)?examResult:"",finalExam?examScore:null,reservationId));
    }
 
+   if(finalExam){
+     const nextResult=String(examResult||'');
+     if(String(before.exam_result||'')!==nextResult || (before.exam_score??null)!==examScore){
+       const actor=await getAdminAccount();if(!actor)return json({error:'ログインが必要です'},401);
+       const reason=String(b.exam_reason||'').trim().slice(0,500);
+       if(before.exam_result && !reason)return json({error:'変更理由を入力してください'},400);
+       await ensureExamAudit321(env);
+       updates.push(examAuditStatement321(env,reservationId,actor,before,nextResult,examScore,reason));
+     }
+   }
    await env.DB.batch(updates);
 
    const examPassNotification=finalExam && examResult==="pass" && b.status==="completed" ? await safeExamPassNotify(env,reservationId):null;
