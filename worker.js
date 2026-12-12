@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.21.0";
+const APP_VERSION="3.22.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["本採用試験管理・操作記録を追加"];
+const APP_CHANGELOG=["学科アンケート7問・分析機能を追加"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -1821,6 +1821,18 @@ async function ensureTrainingSurveys(env) {
       created_at TEXT NOT NULL DEFAULT ''
     )
   `).run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS survey_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, label TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS survey_seed322 (id INTEGER PRIMARY KEY)").run();
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO survey_questions(label) SELECT ? WHERE NOT EXISTS(SELECT 1 FROM survey_seed322 WHERE id=1)").bind("質問しやすい雰囲気でしたか？"),
+    env.DB.prepare("INSERT INTO survey_questions(label) SELECT ? WHERE NOT EXISTS(SELECT 1 FROM survey_seed322 WHERE id=1)").bind("教官の言葉遣いや態度は適切でしたか？"),
+    env.DB.prepare("INSERT OR IGNORE INTO survey_seed322(id) VALUES(1)")
+  ]);
+  const cols=await env.DB.prepare("PRAGMA table_info(training_surveys)").all();
+  if(!(cols.results||[]).some(c=>c.name==='extra_answers')){
+    try{await env.DB.prepare("ALTER TABLE training_surveys ADD COLUMN extra_answers TEXT NOT NULL DEFAULT '[]'").run()}catch(e){const check=await env.DB.prepare("PRAGMA table_info(training_surveys)").all();if(!(check.results||[]).some(c=>c.name==='extra_answers'))throw e;}
+  }
+
 }
 
 async function getBlockingSurveyForTrainee(env,discordId){
@@ -5039,6 +5051,7 @@ function setSurveyRating(id,key,v,btn){
  surveyState[id]=surveyState[id]||{}; surveyState[id][key]=v;
  btn.parentElement.querySelectorAll('button').forEach((b,i)=>b.classList.toggle('active',i<v));
 }
+let extraSurveyQuestions=[];
 async function loadPendingSurveys(){
  const el=document.getElementById('surveyList');
  const badge=document.getElementById('surveyPendingBadge');
@@ -5052,6 +5065,7 @@ async function loadPendingSurveys(){
    el.innerHTML='<div class="notice error">'+esc(d.error||'アンケートを読み込めませんでした。')+'</div>';
    return;
  }
+ extraSurveyQuestions=Array.isArray(d.questions)?d.questions:[];
  const rows=Array.isArray(d.rows)?d.rows:[];
  if(badge)badge.textContent=String(rows.length);
  if(btn)btn.classList.toggle('primary',rows.length>0);
@@ -5059,11 +5073,12 @@ async function loadPendingSurveys(){
    const id=Number(x.reservation_id);
    return '<div class="surveyCard"><div class="title">'+esc(x.training_title||'研修')+'</div>'+
     '<div class="sub">担当教官：'+esc(x.assigned_instructor||'未設定')+'</div>'+
-    surveyStars(id,'instructor_rating','担当教官の評価')+
-    surveyStars(id,'content_rating','研修内容の評価')+
-    surveyStars(id,'difficulty_rating','難易度（1=やさしい / 5=難しい）')+
-    surveyStars(id,'satisfaction_rating','総合満足度')+
-    '<div class="surveyField"><label>自由コメント（必須）</label><textarea id="surveyComment_'+id+'" placeholder="良かった点・改善点などを入力してください"></textarea></div>'+
+    surveyStars(id,'instructor_rating','教官の説明は分かりやすかったですか？')+
+    surveyStars(id,'content_rating','研修内容を十分に理解できましたか？')+
+    extraSurveyQuestions.map(q=>surveyStars(id,'extra_'+Number(q.id),esc(q.label))).join('')+
+    surveyStars(id,'difficulty_rating','研修の進行速度は適切でしたか？')+
+    surveyStars(id,'satisfaction_rating','今回の研修に満足していますか？')+
+    '<div class="surveyField"><label>改善してほしい点やご意見（必須）</label><textarea id="surveyComment_'+id+'" placeholder="良かった点・改善点などを入力してください"></textarea></div>'+
     '<button class="btn primary" style="width:100%;margin-top:10px" type="button" onclick="submitTrainingSurvey('+id+')">アンケートを送信</button></div>';
  }).join(''):'<div class="empty">現在、未回答のアンケートはありません。</div>';
 }
@@ -5082,8 +5097,8 @@ function closeSurveyModal(){
 }
 async function submitTrainingSurvey(id){
  const s=surveyState[id]||{};
- if(['instructor_rating','content_rating','difficulty_rating','satisfaction_rating'].some(k=>!s[k])){
-   alert('4項目すべて1〜5で回答してください。');return;
+ if(['instructor_rating','content_rating','difficulty_rating','satisfaction_rating',...extraSurveyQuestions.map(q=>'extra_'+q.id)].some(k=>!s[k])){
+   alert('すべての評価項目に1〜5で回答してください。');return;
  }
  const comment=String(document.getElementById('surveyComment_'+id)?.value||'').trim();
  if(!comment){
@@ -5092,7 +5107,7 @@ async function submitTrainingSurvey(id){
    return;
  }
  if(!confirm('この内容でアンケートを送信しますか？'))return;
- const r=await fetch('/api/trainee/surveys',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reservation_id:id,...s,comment})});
+ const r=await fetch('/api/trainee/surveys',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({reservation_id:id,...s,comment,extra:Object.fromEntries(extraSurveyQuestions.map(q=>[q.id,s["extra_"+q.id]]))})});
  const d=await r.json().catch(()=>({}));
  if(!r.ok){
    alert((d.error||'アンケートを送信できませんでした')+(d.detail?'\n'+d.detail:''));
@@ -5489,7 +5504,7 @@ const ADMIN_BODY = `
  </div>
 
  <div id="surveySectionAdmin" style="display:none">
-   <div class="section">アンケート結果</div>
+   <div class="section">アンケート結果</div><div class="card" id="surveyAnalysis322"></div>
    <div class="card">
      <div class="between">
        <div>
@@ -6549,7 +6564,7 @@ function showAdminSection(section){
  if(records)loadTraineeRecords();
  if(calendar)loadInstructorCalendar();
  if(reservations)loadReservationControl();
- if(surveys)loadAdminSurveys();
+ if(surveys){loadAdminSurveys();loadSurveyAnalysis322();}
 }
 let auditBefore317=0;
 async function loadStats318(){const el=document.getElementById('stats318');try{const q=new URLSearchParams({start:document.getElementById('statsStart318').value,end:document.getElementById('statsEnd318').value});const r=await fetch('/api/admin/stats318?'+q,{headers:auth()});if(!r.ok)throw Error('取得失敗');const d=await r.json();el.innerHTML=d.rows.map(x=>'<div class="card"><b>'+esc(x.title)+'</b><div>受講 '+Number(x.attempts)+'件 / 修了 '+Number(x.passed||0)+'件 / 合格率 '+(x.attempts?(100*x.passed/x.attempts).toFixed(1)+'%':'—')+' / 平均受講回数 '+(x.people?(x.attempts/x.people).toFixed(2):'—')+'</div></div>').join('');}catch(e){el.textContent='取得できませんでした';}}
@@ -8294,7 +8309,7 @@ async function loadSurveyDeleteManager(){
            '<div style="min-width:0;flex:1">'+
              '<b>'+esc(x.training_title||'研修')+'</b>'+
              '<div class="sub">'+esc(x.player_name||'')+' / '+esc(x.assigned_instructor||'')+'</div>'+
-             '<div class="sub">教官 '+Number(x.instructor_rating||0)+'｜内容 '+Number(x.content_rating||0)+'｜難易度 '+Number(x.difficulty_rating||0)+'｜満足 '+Number(x.satisfaction_rating||0)+'</div>'+
+             '<div class="sub">教官 '+Number(x.instructor_rating||0)+'｜内容 '+Number(x.content_rating||0)+'｜難易度／進行速度 '+Number(x.difficulty_rating||0)+'｜満足 '+Number(x.satisfaction_rating||0)+'</div>'+
            '</div>'+
            '<button class="btn small" style="border-color:#d97b73;color:#9d2d24" type="button" onclick="deleteSurveyResult('+Number(x.id)+')">削除</button>'+
          '</div>'+
@@ -8347,6 +8362,22 @@ async function deleteAllSurveyResults(){
 }
 
 
+
+let surveyData322=[];
+async function loadSurveyAnalysis322(){
+ const el=document.getElementById('surveyAnalysis322');if(!el)return;
+ const r=await fetch('/api/admin/surveys/analysis',{headers:auth()});const d=await r.json();if(!r.ok){el.textContent=d.error||'読込失敗';return;}
+ surveyData322=d.rows||[];const rows=surveyData322;
+ const month=x=>{const dt=new Date(x.created_at);return Number.isNaN(dt.getTime())?'不明':new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit'}).format(dt)};
+ const avg=(a,k)=>(a.reduce((n,x)=>n+Number(x[k]),0)/a.length).toFixed(2);
+ const group=(key,k)=>{const m=new Map();rows.forEach(x=>{const v=key(x);if(!m.has(v))m.set(v,[]);m.get(v).push(x)});return [...m].sort((a,b)=>a[0].localeCompare(b[0])).map(([v,a])=>'<div style="margin:8px 0"><b>'+esc(v)+'</b> '+a.length+'件 / '+avg(a,k)+'/5<div style="height:8px;background:#e2e8f0;border-radius:5px"><div style="height:8px;background:#28568c;width:'+Number(avg(a,k))*20+'%;border-radius:5px"></div></div></div>').join('')||'回答なし'};
+ const low=rows.filter(x=>{let a=[];try{a=JSON.parse(x.extra_answers||"[]").map(q=>Number(q.rating))}catch{}return Math.min(x.instructor_rating,x.content_rating,x.satisfaction_rating,...a)<=2});
+ const comments=rows.filter(x=>x.comment);const categories=[['説明・理解',/説明|理解|分か|わか/],['操作・実践',/操作|実践|練習/],['時間・進行',/時間|進行|速度/],['改善要望',/改善|ほしい|欲しい|要望/]];
+ const detail=x=>'<div class="notice">'+esc(x.player_name)+' / '+esc(x.training_title)+' / '+esc(x.assigned_instructor)+'<br>'+esc(x.comment||'')+'<br>'+esc((()=>{try{return JSON.parse(x.extra_answers||'[]').map(q=>q.label+'：'+q.rating+'/5').join(' / ')}catch{return ''}})())+'</div>';
+ el.innerHTML='<div class="between"><b>アンケート分析</b><button class="btn small" onclick="loadSurveyAnalysis322()">更新</button></div><p>全回答 '+rows.length+'件 / 低評価 '+low.length+'件</p><button class="btn small" onclick="exportSurvey322()">CSV出力</button>'+[['学科別・内容評価',group(x=>x.training_title,'content_rating')],['月別・満足度',group(month,'satisfaction_rating')],['教官別・月次評価推移',group(x=>x.assigned_instructor+' / '+month(x),'instructor_rating')],['低評価（2以下）',low.map(detail).join('')||'なし'],['自由記述（キーワード分類・重複あり）',categories.map(([n,re])=>esc(n)+'：'+comments.filter(x=>re.test(x.comment)).length+'件').join('<br>')+'<br>その他：'+comments.filter(x=>!categories.some(c=>c[1].test(x.comment))).length+'件'],['未回答者 '+d.pending.length+'件',d.pending.map(x=>'<div class="notice">'+esc(x.player_name)+' / '+esc(x.training_title)+' / '+(x.completed_at&&Number.isFinite(Date.parse(x.completed_at))?Math.max(0,Math.floor((Date.now()-Date.parse(x.completed_at))/86400000))+'日':'日数不明')+'</div>').join('')||'なし'],['追加設問管理',d.questions.map(q=>'<div class="between">'+esc(q.label)+'<button class="btn small" onclick="editSurveyQuestion322('+Number(q.id)+')">変更・停止</button></div>').join('')+'<button class="btn small" onclick="editSurveyQuestion322(0)">追加</button>'],['追加設問回答',rows.filter(x=>x.extra_answers&&x.extra_answers!=='[]').map(detail).join('')||'なし']].map(([n,h])=>'<details style="margin-top:12px"><summary><b>'+n+'</b></summary>'+h+'</details>').join('');
+}
+async function editSurveyQuestion322(id){const label=prompt(id?'新しい設問名（空欄で停止）':'追加する設問名（5段階評価）');if(label===null||(!id&&!label.trim()))return;const r=await fetch('/api/admin/surveys/questions',{method:'POST',headers:{...auth(),'content-type':'application/json'},body:JSON.stringify({id,label})});if(!r.ok){alert('保存失敗');return;}await loadSurveyAnalysis322();}
+function exportSurvey322(){const keys=['player_name','training_title','assigned_instructor','instructor_rating','content_rating','difficulty_rating','satisfaction_rating','comment','created_at','extra_answers'];const cell=v=>{let x=String(v??'');if(/^[=+@-]/.test(x)||x.charCodeAt(0)===9||x.charCodeAt(0)===13)x="'"+x;return '"'+x.replace(/"/g,'""')+'"'};const csv=[keys.join(','),...surveyData322.map(x=>keys.map(k=>cell(x[k])).join(','))].join(String.fromCharCode(13,10));const url=URL.createObjectURL(new Blob([String.fromCharCode(65279),csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='survey-results.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 async function loadAdminSurveys(){
  const s=document.getElementById('surveySummary');
  const l=document.getElementById('surveyAdminList');
@@ -8367,7 +8398,7 @@ async function loadAdminSurveys(){
  const rows=Array.isArray(d.rows)?d.rows:[];
  const listHtml=rows.length?rows.map(x=>
    '<div class="card" style="margin-top:7px"><b>'+esc(x.training_title||'研修')+'</b><div class="sub">'+esc(x.player_name||'')+' / '+esc(x.assigned_instructor||'')+'</div>'+
-   '<div class="sub">教官 '+x.instructor_rating+'/5 ｜ 内容 '+x.content_rating+'/5 ｜ 難易度 '+x.difficulty_rating+'/5 ｜ 満足度 '+x.satisfaction_rating+'/5</div>'+
+   '<div class="sub">教官 '+x.instructor_rating+'/5 ｜ 内容 '+x.content_rating+'/5 ｜ 難易度／進行速度 '+x.difficulty_rating+'/5 ｜ 満足度 '+x.satisfaction_rating+'/5</div>'+
    (x.comment?'<div class="notice" style="margin-top:6px">'+esc(x.comment)+'</div>':'')+'</div>'
  ).join(''):'<div class="empty">回答はありません。</div>';
  if(l)l.innerHTML=listHtml;
@@ -9071,10 +9102,11 @@ async function handle(request, env, ctx) {
      WHERE r.status='completed'
        AND lower(trim(COALESCE(r.discord_id,'')))=lower(trim(?))
        AND s.id IS NULL
-       AND COALESCE(r.note,'')<>'途中参加による既修了認定'
+       AND COALESCE(r.note,'')<>'途中参加による既修了認定' AND COALESCE(t.title,'')<>'オリエンテーション'
      ORDER BY r.id DESC
    `).bind(did).all();
-   return json({ok:true,rows:q?.results||[]});
+   const questions=await env.DB.prepare("SELECT id,label FROM survey_questions WHERE active=1 ORDER BY id").all();
+   return json({ok:true,rows:q?.results||[],questions:questions.results||[]});
  }
 
  if(path==="/api/trainee/surveys" && method==="POST"){
@@ -9097,20 +9129,23 @@ async function handle(request, env, ctx) {
      FROM reservations r LEFT JOIN trainings t ON t.id=r.training_id
      WHERE r.id=? AND r.status='completed'
        AND lower(trim(COALESCE(r.discord_id,'')))=lower(trim(?))
-       AND COALESCE(r.note,'')<>'途中参加による既修了認定'
+       AND COALESCE(r.note,'')<>'途中参加による既修了認定' AND COALESCE(t.title,'')<>'オリエンテーション'
      LIMIT 1
    `).bind(rid,did).first();
    if(!row)return json({error:"回答対象が見つかりません"},404);
 
+   const questions=await env.DB.prepare("SELECT id,label FROM survey_questions WHERE active=1 ORDER BY id").all();
+   const extra=(questions.results||[]).map(q=>({id:q.id,label:q.label,rating:Number(b.extra?.[q.id]||0)}));
+   if(extra.some(q=>!Number.isInteger(q.rating)||q.rating<1||q.rating>5))return json({error:"追加設問にも回答してください"},400);
    try{
      await env.DB.prepare(`
        INSERT INTO training_surveys(
          reservation_id,discord_id,player_name,training_id,training_title,assigned_instructor,
-         instructor_rating,content_rating,difficulty_rating,satisfaction_rating,comment,created_at
-       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+         instructor_rating,content_rating,difficulty_rating,satisfaction_rating,comment,created_at,extra_answers
+       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
      `).bind(rid,did,String(row.player_name||""),Number(row.training_id||0),
        String(row.training_title||"研修"),String(row.assigned_instructor||""),
-       ir,cr,dr,sr,comment,new Date().toISOString()).run();
+       ir,cr,dr,sr,comment,new Date().toISOString(),JSON.stringify([{id:0,label:"研修の進行速度は適切でしたか？",rating:dr},...extra])).run();
    }catch(err){
      if(String(err).includes("UNIQUE"))return json({error:"この研修は回答済みです"},409);
      return json({error:"アンケートを保存できませんでした",detail:String(err?.message||err)},500);
@@ -9996,6 +10031,21 @@ async function handle(request, env, ctx) {
    });
  }
 
+
+ if(path==="/api/admin/surveys/questions" && method==="POST"){
+   await ensureTrainingSurveys(env);
+   const b=await request.json().catch(()=>({}));const label=String(b.label||'').trim().slice(0,150);
+   if(b.id){await env.DB.prepare("UPDATE survey_questions SET active=0 WHERE id=?").bind(Number(b.id)).run();}
+   if(label)await env.DB.prepare("INSERT INTO survey_questions(label) VALUES(?)").bind(label).run();
+   return json({ok:true});
+ }
+ if(path==="/api/admin/surveys/analysis" && method==="GET"){
+   await ensureTrainingSurveys(env);
+   const rows=await env.DB.prepare("SELECT * FROM training_surveys ORDER BY id DESC").all();
+   const pending=await env.DB.prepare(`SELECT r.id,r.player_name,t.title training_title,r.assigned_instructor,r.completed_at FROM reservations r LEFT JOIN trainings t ON t.id=r.training_id LEFT JOIN training_surveys s ON s.reservation_id=r.id WHERE r.status='completed' AND s.id IS NULL AND COALESCE(r.note,'')<>'途中参加による既修了認定' AND COALESCE(t.title,'')<>'オリエンテーション' ORDER BY r.id DESC`).all();
+   const questions=await env.DB.prepare("SELECT * FROM survey_questions WHERE active=1 ORDER BY id").all();
+   return json({rows:rows.results||[],pending:pending.results||[],questions:questions.results||[]});
+ }
  if(path==="/api/admin/surveys" && method==="GET"){
    if(!(await isAdmin()))return json({error:"unauthorized"},401);
    await ensureTrainingSurveys(env);
