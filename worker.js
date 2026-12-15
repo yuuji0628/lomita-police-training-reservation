@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.22.1";
+const APP_VERSION="3.23.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["管理者ログイン画面を官公庁風のデザインに刷新","Discord・パスキー・既存管理者ID認証を維持"];
+const APP_CHANGELOG=["研修生の退職・復職管理を追加","退職者のログイン停止・予約取消・履歴保持"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -241,6 +241,9 @@ async function ensureTraineeProfiles(env) {
 
   const info = await env.DB.prepare("PRAGMA table_info(trainee_profiles)").all();
   const cols = (info.results || []).map(x => String(x.name || "").toLowerCase());
+  for(const [name,def] of [["retired_at","TEXT DEFAULT ''"],["retired_by","TEXT DEFAULT ''"],["retired_reason","TEXT DEFAULT ''"],["session_revoked_at","INTEGER DEFAULT 0"]]){
+    if(!cols.includes(name)){try{await env.DB.prepare("ALTER TABLE trainee_profiles ADD COLUMN "+name+" "+def).run()}catch(e){const check=await env.DB.prepare("PRAGMA table_info(trainee_profiles)").all();if(!check.results.some(c=>c.name===name))throw e}}
+  }
   if (!cols.includes("login_name")) {
     try { await env.DB.prepare("ALTER TABLE trainee_profiles ADD COLUMN login_name TEXT DEFAULT ''").run(); } catch (_) {}
   }
@@ -957,7 +960,7 @@ async function getTraineeSession(request,env){
   const secret=env.TRAINEE_SESSION_SECRET||env.ADMIN_PASSWORD||"lomita-trainee-session";
   const expected=await traineeSessionSignature(secret,idRaw,expiresRaw);
   if(sig!==expected)return null;
-  return await env.DB.prepare("SELECT id,player_name,login_name,discord_id,affiliation,rank FROM trainee_profiles WHERE id=?").bind(id).first();
+  return await env.DB.prepare("SELECT id,player_name,login_name,discord_id,affiliation,rank FROM trainee_profiles WHERE id=? AND COALESCE(retired_at,'')='' AND COALESCE(session_revoked_at,0) < ?").bind(id,expires-12*60*60*1000).first();
 }
 
 async function ensureReservationInstructor(env) {
@@ -1553,7 +1556,7 @@ async function runTrainingDeadlineNotices(env){
   if(!webhook)return;
   await ensureTraineeProfiles(env);
   const hour=new Date(Date.now()+9*3600000).getUTCHours();
-  const profiles=(await env.DB.prepare('SELECT id,player_name,login_name,discord_id FROM trainee_profiles ORDER BY id').all()).results||[];
+  const profiles=(await env.DB.prepare("SELECT id,player_name,login_name,discord_id FROM trainee_profiles WHERE COALESCE(retired_at,'')='' ORDER BY id").all()).results||[];
   for(const p of profiles){
     try{
       const c=await getTraineeCycleInfo(env,p);
@@ -1599,7 +1602,7 @@ async function runStalledTraining3171(env){
  if(!webhook||new Date(Date.now()+9*3600000).getUTCHours()<9)return;
  await ensureTraineeProfiles(env);
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS stalled_notice3171(profile_id INTEGER NOT NULL,cycle TEXT NOT NULL,last_day TEXT NOT NULL,stage INTEGER NOT NULL,sent_at TEXT NOT NULL,PRIMARY KEY(profile_id,cycle,last_day,stage))").run();
- const profiles=(await env.DB.prepare('SELECT id,player_name,login_name,discord_id FROM trainee_profiles').all()).results||[];
+ const profiles=(await env.DB.prepare("SELECT id,player_name,login_name,discord_id FROM trainee_profiles WHERE COALESCE(retired_at,'')=''").all()).results||[];
  const today=jstTodayYmd();
  for(const p of profiles){try{
  const c=await getTraineeCycleInfo(env,p);if(!c.started||c.all_completed||c.days_remaining<=0)continue;
@@ -1715,7 +1718,7 @@ async function resetExpiredTrainingCycles(env,onlyProfileId=0){
     const p=await env.DB.prepare(`
       SELECT id,player_name,login_name,discord_id
       FROM trainee_profiles
-      WHERE id=?
+      WHERE id=? AND COALESCE(retired_at,'')=''
       LIMIT 1
     `).bind(Number(onlyProfileId)).first();
     if(p)rows=[p];
@@ -1723,6 +1726,7 @@ async function resetExpiredTrainingCycles(env,onlyProfileId=0){
     const q=await env.DB.prepare(`
       SELECT id,player_name,login_name,discord_id
       FROM trainee_profiles
+      WHERE COALESCE(retired_at,'')=''
       ORDER BY id
     `).all();
     rows=Array.isArray(q?.results)?q.results:[];
@@ -5546,7 +5550,7 @@ const ADMIN_BODY = `
  <div id="traineeSection" style="display:none">
    <div class="section">研修生管理・TRAINEE MANAGEMENT</div><div id="traineeCounts168" class="traineeCounts168"></div>
    <div class="card"><input id="traineeSearch" placeholder="名前・Discord ID・所属で検索"></div>
-   <div class="traineeControls168"><select id="traineeFilter168" aria-label="状態"><option value="all">すべて</option><option value="active">研修中</option><option value="urgent">期限間近</option><option value="expired">期限到達・超過</option><option value="done">修了済</option></select><select id="traineeSort168" aria-label="並べ替え"><option value="deadline">期限順</option><option value="progress">進捗順</option><option value="created">登録日順（新しい順）</option></select></div><div id="traineeDashboardFilterBar" class="adminDashboardFilter" style="display:none"><span id="traineeDashboardFilterLabel"></span><button class="btn small" type="button" onclick="clearDashboardTraineeFilter()">絞り込み解除</button></div>
+   <div class="traineeControls168"><select id="traineeFilter168" aria-label="状態"><option value="all">すべて</option><option value="active">研修中</option><option value="urgent">期限間近</option><option value="expired">期限到達・超過</option><option value="done">修了済</option><option value="employed">在籍中</option><option value="retired">退職済み</option></select><select id="traineeSort168" aria-label="並べ替え"><option value="deadline">期限順</option><option value="progress">進捗順</option><option value="created">登録日順（新しい順）</option></select></div><div id="traineeDashboardFilterBar" class="adminDashboardFilter" style="display:none"><span id="traineeDashboardFilterLabel"></span><button class="btn small" type="button" onclick="clearDashboardTraineeFilter()">絞り込み解除</button></div>
    <div id="traineeList"><div class="empty">研修生情報を読み込んでいます...</div></div>
  </div>
 </div><div class="footerNav"><a href="/">トップ</a><a class="active" href="/admin">管理画面</a></div></div>
@@ -7746,13 +7750,14 @@ function compactDeadlineHtml(cycle){
 }
 
 function traineeState168(x){
+ if(x.retired_at)return "retired";
  const c=x.training_cycle||{}; if(x.all_completed||c.all_completed)return 'done';
  if(c.expired||(c.started&&c.days_remaining!=null&&Number(c.days_remaining)<=0))return 'expired';
  if(c.started&&c.days_remaining!=null&&Number(c.days_remaining)<=7)return 'urgent'; return 'active';
 }
 function renderTrainees(){
  const counts=document.getElementById('traineeCounts168');
- if(counts)counts.innerHTML=[['active','研修中'],['urgent','期限間近'],['expired','期限到達']].map(([k,l])=>'<div class="'+k+'"><b>'+traineeRows.filter(x=>traineeState168(x)===k).length+'</b><span>'+l+'</span></div>').join('');
+ if(counts)counts.innerHTML=[['active','研修中'],['urgent','期限間近'],['expired','期限到達'],['retired','退職済み']].map(([k,l])=>'<div class="'+k+'"><b>'+traineeRows.filter(x=>traineeState168(x)===k).length+'</b><span>'+l+'</span></div>').join('');
  const filter=document.getElementById('traineeFilter168')?.value||'all';
  const sort=document.getElementById('traineeSort168')?.value||'deadline';
  const q=(document.getElementById('traineeSearch')?.value||'').trim().toLowerCase();
@@ -7762,7 +7767,7 @@ function renderTrainees(){
  else if(traineeDashboardFilter==='retake')rows=rows.filter(x=>Number(x.retake||0)>0);
  else if(traineeDashboardFilter==='orientationPending')rows=rows.filter(x=>!x.orientation_completed);
 
- if(filter!=='all')rows=rows.filter(x=>traineeState168(x)===filter);
+ if(filter==='employed')rows=rows.filter(x=>!x.retired_at);else if(filter!=='all')rows=rows.filter(x=>traineeState168(x)===filter);
  // 期限が近い順に自動整列。
  rows.sort((a,b)=>{
    if(sort==='progress')return Number(b.progress_percent||0)-Number(a.progress_percent||0);
@@ -7804,7 +7809,7 @@ function renderTrainees(){
        '<div class="traineeCompactAvatar">'+esc((x.player_name||'?').slice(0,1))+'</div>'+
        '<div style="min-width:0">'+
          '<div class="traineeCompactName">'+esc(x.player_name||'名前未登録')+'</div>'+
-         '<div class="traineeCompactId">研修生</div>'+
+         '<div class="traineeCompactId">'+(x.retired_at?'退職済み':'在籍中')+'</div>'+
        '</div>'+
        '<div class="traineeCompactProgress"><b>'+done+'/'+total+'</b><span class="traineeCompactPct">'+pct+'%</span></div>'+
      '</div>'+
@@ -7823,7 +7828,7 @@ function renderTrainees(){
      '<details class="traineeAdminDetails traineeCompactDetails">'+
        '<summary>詳細・管理</summary>'+
        '<div class="traineeAdminDetailsBody traineeCompactDetailsBody">'+
-         '<div class="sub">Discord ID：'+esc(x.discord_id||x.login_name||'-')+'</div>'+
+         '<div class="sub">Discord ID：'+esc(x.discord_id||x.login_name||'-')+'</div>'+(x.retired_at?'<div class="notice">退職日時：'+esc(x.retired_at)+' / 処理者：'+esc(x.retired_by)+' / 理由：'+esc(x.retired_reason)+'</div>':'')+(currentAdminRole==='owner'?'<button class="btn small '+(x.retired_at?'primary':'danger')+'" data-retire-id="'+x.id+'" data-retired="'+(x.retired_at?'1':'0')+'">'+(x.retired_at?'復職処理':'退職処理')+'</button>':'')+
          '<div class="orientationActionCard '+(x.orientation_completed?'done':'')+'">'+
            '<div class="orientationActionHead">'+
              '<div class="orientationActionTitle">オリエンテーション</div>'+
@@ -7879,6 +7884,7 @@ function renderTrainees(){
    '</div>';
  }).join('');
 
+ document.querySelectorAll('[data-retire-id]').forEach(btn=>btn.addEventListener('click',async()=>{const restore=btn.dataset.retired==='1';const reason=prompt(restore?'復職理由を入力してください':'退職理由を入力してください');if(!reason||!reason.trim()||!confirm(restore?'復職しますか？':'退職処理を実行し、未消化予約を取り消しますか？'))return;btn.disabled=true;try{const r=await fetch('/api/admin/trainees/'+Number(btn.dataset.retireId)+'/employment',{method:'POST',headers:auth(),body:JSON.stringify({restore,reason})});const d=await r.json();if(!r.ok)throw Error(d.error||'処理失敗');await loadTrainees()}catch(e){alert(e.message);btn.disabled=false}}));
  document.querySelectorAll('.traineeProgressBtn').forEach(btn=>btn.addEventListener('click',()=>openAdminProgress(decodeURIComponent(btn.dataset.discord))));
  document.querySelectorAll('.traineeOpenBtn').forEach(btn=>btn.addEventListener('click',()=>openTraineeDetail(decodeURIComponent(btn.dataset.discord))));
  document.querySelectorAll('.orientationCompleteBtn').forEach(btn=>btn.addEventListener('click',()=>setOrientationStatus(Number(btn.dataset.id),true)));
@@ -9029,13 +9035,14 @@ async function handle(request, env, ctx) {
      const du=await discordCurrentUser(accessToken);
 
      await ensureTraineeProfiles(env);
-     let p=await env.DB.prepare("SELECT id,player_name,login_name,discord_id,affiliation,rank FROM trainee_profiles WHERE discord_user_id=?").bind(String(du.id)).first();
+     let p=await env.DB.prepare("SELECT id,player_name,login_name,discord_id,affiliation,rank,retired_at FROM trainee_profiles WHERE discord_user_id=?").bind(String(du.id)).first();
      if(!p){
        const loginName="discord:"+String(du.id);
        const r=await env.DB.prepare("INSERT INTO trainee_profiles(player_name,discord_id,login_name,discord_user_id,affiliation,rank,password_hash,password_salt) VALUES(?,?,?,?,?,?,?,?)")
          .bind("",String(du.id),loginName,String(du.id),"","","","").run();
        p={id:Number(r.meta?.last_row_id||0),player_name:"",login_name:loginName,discord_id:String(du.id),affiliation:"",rank:""};
      }
+     if(p.retired_at)return new Response("退職済みのため利用できません。管理者にお問い合わせください。",{status:403,headers:{"content-type":"text/plain; charset=utf-8"}});
      const traineeCookie=await createTraineeSessionCookie(env,p.id);
      return new Response(null,{status:302,headers:{location:"/trainee","set-cookie":traineeCookie}});
    }catch(e){
@@ -9753,7 +9760,7 @@ async function handle(request, env, ctx) {
  if(path==="/api/admin/trainees" && method==="GET"){
    await ensureTraineeProfiles(env);
    await ensureTrainingPrograms(env);
-   const {results:profiles}=await env.DB.prepare("SELECT id,player_name,login_name,discord_id,affiliation,rank,COALESCE(admin_memo,'') AS admin_memo,COALESCE(all_completed_at,'') AS all_completed_at FROM trainee_profiles ORDER BY player_name COLLATE NOCASE").all();
+   const {results:profiles}=await env.DB.prepare("SELECT id,player_name,login_name,discord_id,affiliation,rank,COALESCE(admin_memo,'') AS admin_memo,COALESCE(all_completed_at,'') AS all_completed_at,retired_at,retired_by,retired_reason FROM trainee_profiles ORDER BY player_name COLLATE NOCASE").all();
    const {results:programs}=await env.DB.prepare("SELECT p.training_id,p.name,p.sort_order,COALESCE(t.title,p.name) AS display_name FROM training_programs p LEFT JOIN trainings t ON t.id=p.training_id WHERE p.active=1 AND p.training_id IS NOT NULL ORDER BY p.sort_order,p.id").all();
    const out=[];
    for(const p of (profiles||[])){
@@ -9804,6 +9811,26 @@ async function handle(request, env, ctx) {
    return json(out);
  }
 
+ const employmentMatch=path.match(/^\/api\/admin\/trainees\/(\d+)\/employment$/);
+ if(employmentMatch&&method==="POST"){
+   const actor=await individualAdminSession(request,env);
+   if(actor?.role!=="owner")return json({error:"管理者権限が必要です"},403);
+   if(request.headers.get("origin")!==url.origin)return json({error:"origin"},403);
+   await ensureTraineeProfiles(env);
+   const id=Number(employmentMatch[1]),b=await request.json().catch(()=>({}));
+   const reason=String(b.reason||"").trim().slice(0,1000);
+   if(typeof b.restore!=="boolean"||!reason)return json({error:"理由を入力してください"},400);
+   const p=await env.DB.prepare("SELECT * FROM trainee_profiles WHERE id=?").bind(id).first();
+   if(!p)return json({error:"研修生が見つかりません"},404);
+   if(Boolean(p.retired_at)!==b.restore)return json({error:"在籍状態が変更されています"},409);
+   const at=new Date().toISOString(),by=String(actor.display_name||actor.username||actor.id);
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS trainee_employment_history(id INTEGER PRIMARY KEY AUTOINCREMENT,profile_id INTEGER NOT NULL,action TEXT NOT NULL,at TEXT NOT NULL,actor_id INTEGER NOT NULL,actor TEXT NOT NULL,reason TEXT NOT NULL)").run();
+   const stmts=[env.DB.prepare("UPDATE trainee_profiles SET retired_at=?,retired_by=?,retired_reason=?,session_revoked_at=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND COALESCE(retired_at,'')=?").bind(b.restore?"":at,b.restore?"":by,b.restore?"":reason,Date.now(),id,p.retired_at||""),env.DB.prepare("INSERT INTO trainee_employment_history(profile_id,action,at,actor_id,actor,reason) SELECT ?,?,?,?,?,? WHERE changes()=1").bind(id,b.restore?"restore":"retire",at,actor.id,by,reason)];
+   if(!b.restore){const key=String(p.discord_id||p.login_name||p.player_name||"").trim();if(key)stmts.push(env.DB.prepare("UPDATE reservations SET status='cancelled' WHERE lower(trim(COALESCE(discord_id,'')))=lower(trim(?)) AND status IN ('pending','reserved') AND EXISTS(SELECT 1 FROM trainee_profiles WHERE id=? AND retired_at=?)").bind(key,id,at));}
+   const results=await env.DB.batch(stmts);
+   if(results[0].meta.changes!==1)return json({error:"在籍状態が変更されています"},409);
+   return json({ok:true});
+ }
  let traineeDeadlineExtendMatch=path.match(/^\/api\/admin\/trainees\/(\d+)\/extend-training-deadline$/);
  if(traineeDeadlineExtendMatch && method==="POST"){
    if(!(await isAdmin()))return json({error:"unauthorized"},401);
