@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.22.0";
+const APP_VERSION="3.22.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["学科アンケート7問・分析機能を追加"];
+const APP_CHANGELOG=["管理者ログイン画面を官公庁風のデザインに刷新","Discord・パスキー・既存管理者ID認証を維持"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -5275,25 +5275,43 @@ window.addEventListener('orientationchange',()=>setTimeout(fitBookingModalToView
 `;
 
 const ADMIN_BODY = `
+<style>
+#loginView.wrap.login{max-width:480px;margin:0 auto;padding:clamp(20px,5vw,36px) 16px;box-sizing:border-box}
+#loginView .gov-head{background:#fff;color:#173d67;border:1px solid #c5ced9;border-top:5px solid #173d67;border-radius:6px;padding:22px 20px;margin:0 0 16px;box-shadow:none;text-align:left}
+#loginView .gov-kicker{font-size:11px;letter-spacing:.14em;font-weight:700;color:#52677e}
+#loginView .gov-title{font-size:26px;line-height:1.4;font-weight:800;margin:8px 0 4px;color:#142c46}
+#loginView .gov-sub{font-size:13px;color:#52677e}
+#loginView .gov-card{background:#fff;border:1px solid #c5ced9;border-radius:6px;padding:20px;box-shadow:none}
+#loginView .gov-card .title{color:#142c46}
+#loginView .gov-action{display:flex;align-items:center;justify-content:center;width:100%;box-sizing:border-box;min-height:48px;border-radius:5px;margin:10px 0;text-align:center;text-decoration:none;font-size:15px;font-weight:700}
+#loginView .gov-primary{background:#173d67;color:#fff;border:1px solid #173d67}
+#loginView .gov-secondary{background:#fff;color:#173d67;border:1px solid #aab9ca}
+#loginView .gov-action:focus-visible,#loginView summary:focus-visible{outline:3px solid #407bb7;outline-offset:3px}
+#loginView .notice{margin:14px 0;color:#294d70;background:#edf3f9;border:1px solid #c5d5e5;border-radius:4px;font-size:13px}
+#loginView details{border-top:1px solid #dce3eb;padding:12px 0;margin:0!important}
+#loginView summary{font-size:13px;color:#354e68;cursor:pointer;overflow-wrap:anywhere}
+#loginView .gov-footer{font-size:11px;color:#52677e;text-align:center;margin-top:16px;letter-spacing:.06em}
+</style>
 <div id="loginView" class="wrap login">
- <div class="header" style="margin-top:28px;text-align:left">
-   <span class="badge">ADMIN</span>
-   <div class="brand">研修管理本部</div>
-   <div class="sub">管理者専用ページ</div>
+ <div class="gov-head">
+   <div class="gov-kicker">LOMITA POLICE / ADMINISTRATION</div>
+   <div class="gov-title">研修管理本部</div>
+   <div class="gov-sub">管理者専用認証システム</div>
  </div>
- <div class="card" style="padding:20px">
+ <div class="card gov-card">
    <div class="title" style="font-size:22px">管理者ログイン</div>
-   <div class="sub" style="margin:6px 0 14px">Discordアカウントでログインしてください。</div>
-   <a href="/admin/discord/login" class="btn dark" style="display:block;text-align:center;margin:14px 0">Discordでログイン</a>
-   <a href="/passkey/admin" class="btn">パスキーでログイン</a>
+   <div class="sub" style="margin:6px 0 14px">登録済みの認証方法でログインしてください。</div>
+   <a href="/admin/discord/login" class="btn gov-action gov-primary">Discordでログイン</a>
+   <a href="/passkey/admin" class="btn gov-action gov-secondary">パスキーでログイン</a>
    <div class="notice" id="discordLoginStatus">初回ログイン後は、システム管理者による承認が必要です。</div>
    <details style="margin-top:16px"><summary>既存の管理者IDでログイン（移行用）</summary>
    <div id="loginMsg"></div><div class="field"><label>ログインID</label><input id="adminUsername"></div>
    <div class="field"><label>パスワード</label><input id="password" type="password"></div>
    <button id="adminLoginBtn" type="button" class="btn dark">管理画面を開く</button></details>
    <details style="margin-top:14px"><summary>初回のシステム管理者設定（移行用）</summary><div id="adminSetupArea"></div><button class="btn small" type="button" onclick="showInitialAdminSetup()">初回設定を開く</button></details>
-   <a href="/" class="btn" style="display:block;text-align:center;margin-top:8px">トップへ戻る</a>
+   <a href="/" class="btn gov-action gov-secondary">トップへ戻る</a>
  </div>
+ <div class="gov-footer">LOMITA POLICE · 管理者専用</div>
 </div>
 <div id="adminView" style="display:none"><div class="wrap">
  <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/video-manual">動画マニュアル</a><a class="btn small ownerOnly" href="/admin/video-manual">動画管理</a><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small ownerOnly" style="display:none" href="/teacher/owner-register">教官として登録</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
