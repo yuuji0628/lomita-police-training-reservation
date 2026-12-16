@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.23.1";
+const APP_VERSION="3.24.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["退職者のログイン拒否画面を専用デザインに変更"];
+const APP_CHANGELOG=["システム管理・メンテナンス機能を拡張","教官・研修生の利用停止、メンテナンス履歴、D1診断、R2バックアップ一覧、期限切れセッション整理"];
 
 const json = (data, status = 200) => new Response(JSON.stringify(data), {
   status,
@@ -422,14 +422,10 @@ async function ensureSystemSettings(env){
 }
 
 async function getMaintenanceState(env){
-  await ensureSystemSettings(env);
-  const row=await env.DB.prepare(
-    "SELECT value,updated_at FROM system_settings WHERE key='maintenance_mode'"
-  ).first();
-  return {
-    enabled:String(row?.value||"0")==="1",
-    updated_at:String(row?.updated_at||"")
-  };
+ await ensureSystemSettings(env);
+ const rows=(await env.DB.prepare("SELECT key,value,updated_at FROM system_settings WHERE key IN ('maintenance_mode','maintenance_reason324','maintenance_end324')").all()).results||[];
+ const m=new Map(rows.map(x=>[x.key,x]));
+ return {enabled:m.get('maintenance_mode')?.value==='1',updated_at:m.get('maintenance_mode')?.updated_at||'',reason:m.get('maintenance_reason324')?.value||'',end_at:m.get('maintenance_end324')?.value||''};
 }
 
 
@@ -510,47 +506,76 @@ async function announceVersionUpdateIfNeeded(env){
   }
 }
 
-async function setMaintenanceState(env,enabled){
-  await ensureSystemSettings(env);
-  await env.DB.prepare(`
-    INSERT INTO system_settings(key,value,updated_at)
-    VALUES('maintenance_mode',?,CURRENT_TIMESTAMP)
-    ON CONFLICT(key) DO UPDATE SET
-      value=excluded.value,
-      updated_at=CURRENT_TIMESTAMP
-  `).bind(enabled?"1":"0").run();
-  return await getMaintenanceState(env);
+async function ensureMaintenance324(env){
+ await ensureSystemSettings(env);
+ await env.DB.batch([
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS maintenance_history324(id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,reason TEXT NOT NULL,end_at TEXT NOT NULL)"),
+ env.DB.prepare("CREATE TABLE IF NOT EXISTS system_errors324(id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,area TEXT NOT NULL,method TEXT NOT NULL,status INTEGER NOT NULL)")
+ ]);
 }
-
-function maintenancePage(){
-  return `<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>メンテナンス中 | LOMITA POLICE</title>
-<style>
-*{box-sizing:border-box}
-body{margin:0;min-height:100vh;background:#eef3f8;color:#0d2340;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP",sans-serif;display:flex;align-items:center;justify-content:center;padding:24px}
-.card{width:min(520px,100%);background:#fff;border:1px solid #d7e0ea;border-radius:22px;padding:30px 22px;text-align:center;box-shadow:0 12px 34px rgba(11,38,66,.10)}
-.badge{display:inline-block;background:#d7ad45;color:#0d2340;font-weight:1000;font-size:12px;padding:6px 12px;border-radius:999px;margin-bottom:14px}
-.icon{font-size:48px;margin-bottom:8px}
-h1{font-size:26px;margin:8px 0 10px}
-p{margin:0;color:#607286;line-height:1.8;font-size:14px}
-.note{margin-top:18px;padding:12px;border-radius:12px;background:#f4f7fa;color:#53677c;font-size:12px}
-</style>
-</head>
-<body>
-<div class="card">
-  <div class="badge">LOMITA POLICE</div>
-  <div class="icon">🛠️</div>
-  <h1>ただいまメンテナンス中です</h1>
-  <p>研修管理システムは現在メンテナンスを行っています。<br>作業完了までしばらくお待ちください。</p>
-  <div class="note">管理者によるメンテナンス解除後、自動的に通常利用へ戻ります。</div>
-
-</div>
-</body>
-</html>`;
+async function setMaintenanceState(env,enabled,reason,endAt,actor){
+ await ensureMaintenance324(env);
+ const previous=await getMaintenanceState(env);
+ if(!enabled){reason=previous.reason;endAt=previous.end_at}
+ const statement=(key,value)=>env.DB.prepare("INSERT INTO system_settings(key,value,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP").bind(key,value);
+ await env.DB.batch([
+ env.DB.prepare("INSERT INTO maintenance_history324(at,actor,action,reason,end_at) VALUES(?,?,?,?,?)").bind(new Date().toISOString(),String(actor.display_name||actor.username||'管理者')+' (#'+actor.id+')',enabled?(previous.enabled?'update':'start'):'end',reason,endAt),
+ statement('maintenance_mode',enabled?'1':'0'),statement('maintenance_reason324',enabled?reason:''),statement('maintenance_end324',enabled?endAt:'')
+ ]);
+ return getMaintenanceState(env);
+}
+function maintenanceEscape324(v){return String(v||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function maintenancePage(state={}){
+ const eta=state.end_at&&Number.isFinite(Date.parse(state.end_at))?new Date(state.end_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'} )+' JST':'未定';
+ return '<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>メンテナンス中 | LOMITA POLICE</title><style>*{box-sizing:border-box}body{margin:0;background:#f1f4f8;color:#142b49;font:15px system-ui,sans-serif}header{background:#142b49;color:white;padding:22px}header small{color:#d9bd78;letter-spacing:2px}header h2{font-size:21px;margin:5px 0}main{max-width:480px;margin:32px auto;padding:0 16px}article{background:white;padding:28px 22px;text-align:center;border-radius:14px;box-shadow:0 3px 16px #142b4910}.symbol{width:68px;height:68px;margin:auto;display:grid;place-items:center;border-radius:50%;background:#fff3df;color:#986413;font-size:32px}h1{font-size:24px}p{color:#475569;line-height:1.8;overflow-wrap:anywhere;white-space:pre-wrap}hr{border:0;border-top:1px solid #dce3eb;margin:22px 0}small,footer{font-size:12px;color:#64748b}footer{text-align:center;margin:20px}a{display:inline-block;color:#142b49;padding:12px}</style><header><small>LOMITA POLICE</small><h2>研修管理本部</h2></header><main><article><div class="symbol" aria-hidden="true">🛠</div><h1>メンテナンス中</h1><p>現在、システムのメンテナンスを実施しております。</p><p>'+maintenanceEscape324(state.reason)+'</p><hr><small>メンテナンス終了予定</small><h2>'+maintenanceEscape324(eta)+'</h2><p>ご不便をおかけします。管理者による解除後に通常利用へ戻ります。</p><small>SERVICE UNAVAILABLE / 503</small><div><a href="/admin">管理者ログイン</a></div></article><footer>LOMITA POLICE｜Version '+APP_VERSION+'</footer></main></html>';
+}
+function maintenanceEntry324(path,method){
+ if(method==='GET'&&['/api/version','/api/maintenance','/admin','/admin/discord/login','/admin/discord/callback','/passkey/admin'].includes(path))return true;
+ return method==='POST'&&['/api/admin/login','/api/admin/logout','/api/admin/setup','/api/passkey/admin/login-options','/api/passkey/admin/login-finish'].includes(path);
+}
+async function maintenanceDenied324(request,env){
+ const path=new URL(request.url).pathname;
+ if(maintenanceEntry324(path,request.method))return null;
+ const state=await getMaintenanceState(env);
+ if(!state.enabled)return null;
+ const actor=await individualAdminSession(request,env);
+ if(actor?.role==='owner')return null;
+ const headers={'cache-control':'no-store','retry-after':'300','content-type':path.startsWith('/api/')?'application/json; charset=utf-8':'text/html; charset=utf-8'};
+ return new Response(path.startsWith('/api/')?JSON.stringify({error:'maintenance',message:'現在メンテナンス中です',end_at:state.end_at}):maintenancePage(state),{status:503,headers});
+}
+async function cleanupSessions324(env){
+ const specs=[['admin_login_sessions','expires_at'],['instructor_sessions','expires_at'],['passkey_challenges','expires'],['passkey_enrollment','expires'],['teacher_registration_tokens','expires_at'],['discord_owner_claims','expires_at']];
+ const tables=new Set(((await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results||[]).map(x=>x.name));
+ const statements=specs.filter(x=>tables.has(x[0])).map(x=>env.DB.prepare('DELETE FROM '+x[0]+' WHERE '+x[1]+'<=?').bind(Date.now()));
+ const result=statements.length?await env.DB.batch(statements):[];
+ return result.reduce((n,x)=>n+Number(x.meta?.changes||0),0);
+}
+async function diagnostics324(env){
+ const result={database:'ok',checks:[],storage_bytes:null};
+ await env.DB.prepare('SELECT 1 AS ok').first();
+ const tests=[
+ ['予約の研修参照切れ',"SELECT COUNT(*) n FROM reservations r LEFT JOIN trainings t ON t.id=r.training_id WHERE t.id IS NULL"],
+ ['退職者の未処理予約',"SELECT COUNT(*) n FROM reservations r JOIN trainee_profiles p ON lower(trim(r.discord_id))=lower(trim(p.discord_id)) WHERE COALESCE(p.retired_at,'')<>'' AND r.status IN ('pending','reserved')"],
+ ['管理者セッションの参照切れ',"SELECT COUNT(*) n FROM admin_login_sessions s LEFT JOIN admin_accounts a ON a.id=s.account_id WHERE a.id IS NULL"]
+ ];
+ for(const [label,sql] of tests){try{const row=await env.DB.prepare(sql).first();result.checks.push({label,count:Number(row.n)})}catch(e){result.checks.push({label,count:null})}}
+ try{const a=await env.DB.prepare('PRAGMA page_count').first(),b=await env.DB.prepare('PRAGMA page_size').first();if(Number(a?.page_count)>0&&Number(b?.page_size)>0)result.storage_bytes=Number(a.page_count)*Number(b.page_size)}catch(e){}
+ return result;
+}
+async function backupList324(env){
+ if(!env.BACKUPS)return {configured:false,items:[]};
+ let cursor;const items=[];let truncated=false;
+ for(let page=0;page<5;page++){const r=await env.BACKUPS.list({prefix:'training/',limit:1000,...(cursor?{cursor}:{})});items.push(...r.objects.map(x=>({key:x.key,size:x.size,uploaded:x.uploaded})));truncated=!!r.truncated;if(!r.truncated||!r.cursor)break;cursor=r.cursor}
+ items.sort((a,b)=>new Date(b.uploaded)-new Date(a.uploaded));
+ return {configured:true,items:items.slice(0,30),truncated};
+}
+async function logSystemError324(env,request,status){
+ try{
+ await ensureMaintenance324(env);
+ const p=new URL(request.url).pathname;
+ const area=p.startsWith('/api/admin/')?'admin-api':p.startsWith('/api/')?'public-api':p.startsWith('/admin')?'admin-page':p.startsWith('/instructor')?'instructor-page':'public-page';
+ await env.DB.prepare("INSERT INTO system_errors324(at,area,method,status) VALUES(?,?,?,?)").bind(new Date().toISOString(),area,request.method,status).run();
+ }catch(e){console.error('system error log failed')}
 }
 
 async function ensureTrainingPolicy(env){
@@ -5564,11 +5589,11 @@ const ADMIN_BODY = `
   <div class="between">
     <div>
       <div class="title">メンテナンスモード</div>
-      <div class="sub" style="margin-top:4px">研修生側のみ切り替えます。</div>
+      <div class="sub" style="margin-top:4px">教官・研修生の利用を一時停止します。管理者は操作可能です。</div>
     </div>
     <span id="maintenanceStatusBadge" class="pill">確認中...</span>
   </div>
-  <div id="maintenanceStatusText" class="sub" style="margin-top:10px">状態を確認しています...</div>
+  <div id="maintenanceStatusText" class="sub" style="margin-top:10px">状態を確認しています...</div><div class="field"><label>実施理由（利用者に公開）</label><textarea id="maintenanceReason324" maxlength="300" rows="2" placeholder="システム更新作業など"></textarea></div><div class="field"><label>終了予定（日本時間・任意）</label><input id="maintenanceEnd324" type="datetime-local"><div class="sub">終了予定は案内用です。解除は管理者が行います。</div></div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
     <button id="maintenanceOffBtn" class="btn" type="button" onclick="setMaintenanceMode(false)">通常運用（OFF）</button>
     <button id="maintenanceOnBtn" class="btn danger" type="button" onclick="setMaintenanceMode(true)">🛠️ メンテナンス ON</button>
@@ -5594,7 +5619,7 @@ const ADMIN_BODY = `
   <div id="updateAnnouncementResult" role="status" style="margin-top:8px"></div>
  </div>
 
-<div class="section">システム保守・監査</div>
+<div class="section">システム管理・保守・監査</div><div class="card ownerOnly" style="display:none"><div class="title">システム状態・整合性</div><div class="sub">診断は読み取り専用です。異常を自動修正しません。</div><button class="btn small" type="button" onclick="loadSystem324()">状態を確認・更新</button> <button class="btn small" type="button" onclick="cleanupSystem324()">期限切れセッション整理</button><pre id="systemDiag324" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:13px">未確認</pre><details><summary>メンテナンス履歴（最新30件）</summary><pre id="systemHistory324" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px"></pre></details><details><summary>HTTPエラー記録（最新50件）</summary><pre id="systemErrors324" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px"></pre></details><details><summary>R2バックアップ一覧（最大30件）</summary><pre id="systemBackups324" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:12px"></pre></details></div>
 <div class="ownerOnly" style="display:none"><details class="card"><summary style="cursor:pointer;font-weight:800;color:#102b46">バックアップ</summary><button class="btn small" onclick="backupNow318()">手動バックアップ</button><div id="backup318"></div></details></div><div class="ownerOnly" style="display:none"><details class="card"><summary style="cursor:pointer;font-weight:800;color:#102b46">操作監査ログ（管理者専用）</summary><button class="btn small" onclick="loadAudit317(0)">最新100件</button><button class="btn small" onclick="loadAudit317(auditBefore317)">次の100件</button><div id="audit317"></div></details></div>
 <details id="manageOtherTools" class="card" style="margin-top:12px;padding:10px">
 <summary style="cursor:pointer;font-weight:800">その他の管理機能</summary>
@@ -5928,7 +5953,7 @@ async function testDiscordWebhook(){
    if(btn){btn.disabled=false;btn.textContent='テスト通知を送る'}
  }
 }
-function openManageMenu(){if(currentAdminRole!=='owner'||!document.getElementById('manageModal'))return;document.getElementById('manageOtherTools').open=false;setTimeout(checkDiscordWebhookStatus,150);setTimeout(loadAdminTrainingPolicy,150);setTimeout(loadSurveyDeleteManager,150);setTimeout(loadMaintenanceMode,120);setTimeout(initAvailabilityReminderDate,120);document.getElementById('manageModal').classList.add('open');setTimeout(()=>loadBuildStatus(),150)}
+function openManageMenu(){if(currentAdminRole!=='owner'||!document.getElementById('manageModal'))return;document.getElementById('manageOtherTools').open=false;setTimeout(checkDiscordWebhookStatus,150);setTimeout(loadAdminTrainingPolicy,150);setTimeout(loadSurveyDeleteManager,150);setTimeout(loadMaintenanceMode,120);setTimeout(loadSystem324,150);setTimeout(initAvailabilityReminderDate,120);document.getElementById('manageModal').classList.add('open');setTimeout(()=>loadBuildStatus(),150)}
 function jstDateInputOffset(days){
   const d=new Date(Date.now()+9*60*60*1000+Number(days||0)*86400000);
   return d.getUTCFullYear()+'-'+String(d.getUTCMonth()+1).padStart(2,'0')+'-'+String(d.getUTCDate()).padStart(2,'0');
@@ -5991,85 +6016,42 @@ async function sendMissingAvailabilityReminderNow(){
   }
 }
 async function loadMaintenanceMode(){
-  const badge=document.getElementById('maintenanceStatusBadge');
-  const text=document.getElementById('maintenanceStatusText');
-  const onBtn=document.getElementById('maintenanceOnBtn');
-  const offBtn=document.getElementById('maintenanceOffBtn');
-  if(!badge||!text)return;
-  try{
-    const r=await fetch('/api/maintenance',{cache:'no-store'});
-    const d=await r.json().catch(()=>({}));
-    if(!r.ok)throw new Error(d.error||'取得できませんでした');
-    const enabled=!!d.enabled;
-    badge.textContent=enabled?'🔴 メンテナンス中':'🟢 通常運用';
-    badge.style.background=enabled?'#fdeaea':'#e6f6ed';
-    badge.style.color=enabled?'#b42318':'#147d43';
-    text.textContent=enabled
-      ? '研修生側は現在メンテナンス画面が表示されています。'
-      : '研修生側は通常どおり利用できます。';
-    if(onBtn)onBtn.disabled=enabled;
-    if(offBtn)offBtn.disabled=!enabled;
-  }catch(e){
-    badge.textContent='⚠️ 状態取得失敗';
-    text.textContent=String(e?.message||e);
-  }
+ const badge=document.getElementById('maintenanceStatusBadge'),out=document.getElementById('maintenanceStatusText');if(!badge||!out)return;
+ try{
+ const r=await fetch('/api/admin/maintenance',{cache:'no-store',headers:auth()});const d=await r.json();if(!r.ok)throw Error(d.error||'取得失敗');
+ badge.textContent=d.enabled?'メンテナンス中':'通常運用';badge.style.background=d.enabled?'#fdeaea':'#e6f6ed';badge.style.color=d.enabled?'#b42318':'#147d43';
+ out.textContent=d.enabled?'教官・研修生は利用停止中。管理者は利用できます。':'通常運用中です。';
+ document.getElementById('maintenanceReason324').value=d.reason||'';
+ document.getElementById('maintenanceEnd324').value=d.end_at?new Date(Date.parse(d.end_at)+9*3600000).toISOString().slice(0,16):'';
+ document.getElementById('maintenanceOnBtn').textContent=d.enabled?'設定を更新':'メンテナンス ON';document.getElementById('maintenanceOffBtn').disabled=!d.enabled;
+ }catch(e){badge.textContent='状態取得失敗';out.textContent=e.message}
 }
 async function setMaintenanceMode(enabled){
-  const action=enabled
-    ? 'メンテナンスモードをONにしますか？\n\n研修生側はすぐにメンテナンス画面へ切り替わります。'
-    : 'メンテナンスモードをOFFにして通常運用へ戻しますか？';
-  if(!confirm(action))return;
-
-  const msgBox=document.getElementById('maintenanceMsg');
-  if(msgBox)msgBox.innerHTML='<div class="notice">切り替え中...</div>';
-
-  const send=async(headers)=>{
-    const r=await fetch('/api/admin/maintenance',{
-      method:'POST',
-      headers,
-      body:JSON.stringify({enabled:!!enabled})
-    });
-    const d=await r.json().catch(()=>({}));
-    return {r,d};
-  };
-
-  try{
-    let result=await send(auth());
-
-    // Cookie認証が切れていても、管理パスワードを再入力すれば解除できる。
-    if(result.r.status===401){
-      const password=prompt(
-        enabled
-          ? '管理者認証が切れています。\n管理パスワードを入力してください。'
-          : '通常運用へ戻すため、管理パスワードを入力してください。'
-      );
-      if(!password){
-        if(msgBox)msgBox.innerHTML='<div class="notice error">切り替えをキャンセルしました</div>';
-        return;
-      }
-      adminPassword="";
-      result=await send({
-        'content-type':'application/json',
-        'x-admin-password':password
-      });
-    }
-
-    if(!result.r.ok)throw new Error(result.d.error||'切り替えに失敗しました');
-
-    if(msgBox){
-      msgBox.innerHTML='<div class="notice success">'+
-        (enabled?'メンテナンスモードをONにしました':'✅ 通常運用へ戻しました')+
-        '</div>';
-    }
-    await loadMaintenanceMode();
-
-    if(!enabled){
-      alert('✅ メンテナンスを解除しました。研修生側は通常利用できます。');
-    }
-  }catch(e){
-    if(msgBox)msgBox.innerHTML='<div class="notice error">'+esc(String(e?.message||e))+'</div>';
-  }
-}async function openAvailabilityFromMenu(){
+ const reason=document.getElementById('maintenanceReason324').value.trim(),end=document.getElementById('maintenanceEnd324').value;
+ if(enabled&&!reason){alert('実施理由を入力してください');return}
+ if(!confirm(enabled?'教官・研修生の利用を停止し、設定を保存しますか？':'メンテナンスを解除しますか？'))return;
+ const el=document.getElementById('maintenanceMsg');const buttons=[document.getElementById('maintenanceOnBtn'),document.getElementById('maintenanceOffBtn')];buttons.forEach(b=>b.disabled=true);
+ try{
+ const r=await fetch('/api/admin/maintenance',{method:'POST',headers:auth(),body:JSON.stringify({enabled,reason,end_at:end?new Date(end+':00+09:00').toISOString():''})});const d=await r.json();if(!r.ok)throw Error(d.error||'切替失敗');
+ el.textContent=enabled?'メンテナンス設定を保存しました。':'通常運用に戻しました。';await loadSystem324();
+ }catch(e){el.textContent=e.message}finally{buttons.forEach(b=>b.disabled=false);await loadMaintenanceMode()}
+}
+function systemDate324(v){return v?new Date(v).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}):'—'}
+async function loadSystem324(){
+ const el=document.getElementById('systemDiag324');if(!el||currentAdminRole!=='owner')return;el.textContent='確認中…';
+ try{
+ const r=await fetch('/api/admin/system324',{headers:auth(),cache:'no-store'});const d=await r.json();if(!r.ok)throw Error(d.error||'診断失敗');
+ const x=d.diagnostics;el.textContent=['Version '+d.version,'D1接続：正常','DB容量：'+(x.storage_bytes==null?'取得非対応':Math.round(x.storage_bytes/1024)+' KiB'),...x.checks.map(c=>c.label+'：'+(c.count==null?'確認不可':c.count+'件'))].join('\n');
+ document.getElementById('systemHistory324').textContent=d.history.map(h=>systemDate324(h.at)+' '+({start:'開始',update:'設定変更',end:'終了'}[h.action]||h.action)+' / '+h.actor+'\n'+h.reason+' / 予定 '+systemDate324(h.end_at)).join('\n\n')||'履歴なし';
+ document.getElementById('systemErrors324').textContent=d.errors.map(h=>systemDate324(h.at)+' '+h.area+' '+h.method+' HTTP '+h.status).join('\n')||'記録なし';
+ const b=d.backups;document.getElementById('systemBackups324').textContent=!b.configured?'R2未設定':b.error?b.error:(b.truncated?'一部の一覧です。\n':'')+(b.items.map(h=>systemDate324(h.uploaded)+' / '+h.key+' / '+Math.round(h.size/1024)+' KiB').join('\n')||'保存なし');
+ }catch(e){el.textContent='確認失敗：'+e.message}
+}
+async function cleanupSystem324(){
+ if(!confirm('期限切れの認証セッション・一時認証情報だけを整理しますか？'))return;
+ try{const r=await fetch('/api/admin/system324',{method:'POST',headers:auth(),body:JSON.stringify({action:'cleanup'})});const d=await r.json();if(!r.ok)throw Error(d.error||'整理失敗');alert(d.deleted+'件を整理しました');await loadSystem324()}catch(e){alert(e.message)}
+}
+async function openAvailabilityFromMenu(){
  const existing=document.getElementById('availabilityModalCore265');
  if(existing)existing.remove();
 
@@ -8982,24 +8964,8 @@ async function handle(request, env, ctx) {
    return json(await getMaintenanceState(env));
  }
 
- // メンテナンス中は研修生側のみ停止。管理画面 / admin API は利用可能。
- if(!path.startsWith("/admin") && !path.startsWith("/api/admin/")){
-   const maintenance=await getMaintenanceState(env);
-   if(maintenance.enabled){
-     if(path==="/" || path==="/trainee" || path==="/auth/discord" || path==="/auth/discord/callback"){
-       return new Response(maintenancePage(),{
-         status:503,
-         headers:{
-           "content-type":"text/html; charset=utf-8",
-           "cache-control":"no-store"
-         }
-       });
-     }
-     if(path.startsWith("/api/trainee/") || path.startsWith("/api/auth/discord/")){
-       return json({error:"maintenance",message:"現在メンテナンス中です"},503);
-     }
-   }
- }
+
+ // Maintenance is enforced centrally before routing (v3.24.0).
 
  if(path==="/api/auth/discord/config" && method==="GET"){
    return json({enabled:discordConfigured(env)});
@@ -9572,15 +9538,31 @@ async function handle(request, env, ctx) {
    return json(result,result.ok===false?502:200);
  }
 
- if(path==="/api/admin/maintenance" && method==="GET"){
-   return json(await getMaintenanceState(env));
- }
-
- if(path==="/api/admin/maintenance" && method==="POST"){
+ if(path==="/api/admin/maintenance" && (method==="GET"||method==="POST")){
+   const actor=await individualAdminSession(request,env);
+   if(actor?.role!=='owner')return json({error:'forbidden'},403);
+   if(method==='GET')return json(await getMaintenanceState(env));
+   if(request.headers.get('origin')!==url.origin)return json({error:'origin'},403);
    const b=await request.json().catch(()=>({}));
-   if(typeof b.enabled!=="boolean")return json({error:"enabled must be boolean"},400);
-   const state=await setMaintenanceState(env,b.enabled);
-   return json({ok:true,...state});
+   if(typeof b.enabled!=='boolean')return json({error:'enabled must be boolean'},400);
+   const reason=String(b.reason||'').trim(),endAt=String(b.end_at||'');
+   if(b.enabled&&(!reason||reason.length>300))return json({error:'公開する実施理由を1〜300文字で入力してください'},400);
+   if(b.enabled&&endAt&&(!Number.isFinite(Date.parse(endAt))||Date.parse(endAt)<=Date.now()))return json({error:'終了予定は現在より後の日時を指定してください'},400);
+   return json({ok:true,...await setMaintenanceState(env,b.enabled,reason,endAt?new Date(endAt).toISOString():'',actor)});
+ }
+ if(path==='/api/admin/system324' && (method==='GET'||method==='POST')){
+   if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
+   await ensureMaintenance324(env);
+   if(method==='POST'){
+     if(request.headers.get('origin')!==url.origin)return json({error:'origin'},403);
+     const b=await request.json().catch(()=>({}));
+     if(b.action==='cleanup')return json({deleted:await cleanupSessions324(env)});
+     return json({error:'invalid action'},400);
+   }
+   const history=(await env.DB.prepare('SELECT * FROM maintenance_history324 ORDER BY id DESC LIMIT 30').all()).results||[];
+   const errors=(await env.DB.prepare('SELECT * FROM system_errors324 ORDER BY id DESC LIMIT 50').all()).results||[];
+   let backups;try{backups=await backupList324(env)}catch(e){backups={configured:!!env.BACKUPS,error:'取得失敗',items:[]}}
+   return json({version:APP_VERSION,diagnostics:await diagnostics324(env),history,errors,backups});
  }
 
  if(path==="/api/admin/stats" && method==="GET"){
@@ -12350,6 +12332,12 @@ async function backup318(env,manual=false){
 async function scheduled(event,env,ctx){
   const cron=String(event?.cron||"");
   const task=(async()=>{
+    const maintenance=await getMaintenanceState(env);
+    if(cron!=="*/5 * * * *"){try{await cleanupSessions324(env)}catch(e){console.error('session cleanup failed',String(e))}}
+    if(maintenance.enabled){
+      if(cron!=="*/5 * * * *"&&env.BACKUPS)try{await backup318(env)}catch(e){console.error('backup failed',String(e))}
+      return;
+    }
     // 5分ごと：担当教官向けの研修開始リマインドだけ確認
     if(cron==="*/5 * * * *"){
       await runInstructorChannelReminders(env);
@@ -12388,4 +12376,17 @@ async function auditedHandle317(request,env,ctx){
  try{await ensureAudit317(env);await env.DB.prepare('INSERT INTO admin_audit317(at,actor,role,method,path,http_status) VALUES(?,?,?,?,?,?)').bind(new Date().toISOString(),String(actor.display_name||actor.name||actor.username||'')+' (#'+actor.id+')',actor.role||'instructor',request.method,path,response.status).run();}catch(e){console.error('audit write failed',String(e));}
  return response;
 }
-export default { fetch: auditedHandle317, scheduled };
+async function maintenanceFetch324(request,env,ctx){
+ try{
+  const denied=await maintenanceDenied324(request,env);
+  if(denied)return denied;
+  const response=await auditedHandle317(request,env,ctx);
+  if(response.status>=500&&response.status!==503){const task=logSystemError324(env,request,response.status);if(ctx?.waitUntil)ctx.waitUntil(task);else await task}
+  return response;
+ }catch(e){
+  console.error('request failed',String(e));
+  const task=logSystemError324(env,request,500);if(ctx?.waitUntil)ctx.waitUntil(task);else await task;
+  return json({error:'システム処理に失敗しました'},500);
+ }
+}
+export default { fetch: maintenanceFetch324, scheduled };
