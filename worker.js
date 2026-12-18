@@ -39,16 +39,16 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.25.0";
+const APP_VERSION="3.25.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["学科マニュアル機能を追加","学科1の内容を研修生ポータル・教官の予約受理画面・参加者管理画面から確認可能"];
+const APP_CHANGELOG=["学科1の教官用マニュアルを追加","予約受理画面・参加者管理画面で指導内容を確認可能（研修生側には非表示）"];
 
-// Course manuals are shared between trainee and instructor screens.
-const COURSE_MANUALS_325 = [{number:1,title:'学科1｜警察の心得、青チャット',html:"<div class=\"courseManualContent325\">\n  <section><h4>画録について</h4><ul><li>画録時のマイクのオン・オフの切り替え方法を確認する。</li><li>画録は3日以上保存する。問題が発生した場合は7日ほど保存するとよい。</li></ul></section>\n  <section><h4>立ち振る舞い</h4><ul><li>警察官としてふさわしい発言・態度を心がける。</li><li>ギャングとの関係性に注意し、癒着や情報漏洩を行わない。</li></ul></section>\n  <section><h4>青チャット</h4><ul><li><code>/flobby</code> と機関から青チャットができる。</li></ul></section>\n  <section><h4>地下で出す警察車両について</h4><ul><li>どの車両がジョブ車に該当するかを教官と確認する。</li><li>使用する場面：市内巡回、指名手配ジョブ、要請があった際など。</li><li>車両は10分で消える。歩行者ゾーンでは消えないため、ゲーム内で海に廃棄する。</li></ul><div class=\"courseManualImportant325\"><strong>私用車で外に出る場合、警察業務は一切できません。</strong><p>「俺、違反あるで？」などと言われても、自首を促してください。</p></div></section>\n  <section><h4>追跡装置とはいつ使う？</h4><ul><li>使用する状況と、使用してはいけない状況を教官と確認する。</li></ul></section>\n</div>"}];
+// Instructor-only course manuals.
+const COURSE_MANUALS_325 = [{number:1,title:'学科1｜警察の心得、青チャット',html:"<div class=\"courseManualContent325\">\n  <section><h4>画録について</h4><ul><li>画録時のマイクのオン・オフの切り替え方法を説明する。</li><li>画録は3日以上保存する。問題が発生した場合は7日ほど保存するとよい。</li></ul></section>\n  <section><h4>立ち振る舞い</h4><ul><li>警察官としてふさわしい発言・態度を心がける。</li><li>ギャングとの関係性に注意し、癒着や情報漏洩を行わない。</li></ul></section>\n  <section><h4>青チャット</h4><ul><li><code>/flobby</code> と機関から青チャットができる。</li></ul></section>\n  <section><h4>地下で出す警察車両について</h4><ul><li>どの車両がジョブ車に該当するかを説明する。</li><li>使用する場面：市内巡回、指名手配ジョブ、要請があった際など。</li><li>車両は10分で消える。歩行者ゾーンでは消えないため、ゲーム内で海に廃棄する。</li></ul><div class=\"courseManualImportant325\"><strong>私用車で外に出る場合、警察業務は一切できません。</strong><p>「俺、違反あるで？」などと言われても、自首を促してください。</p></div></section>\n  <section><h4>追跡装置とはいつ使う？</h4><ul><li>使用する状況と、使用してはいけない状況を説明する。</li></ul></section>\n</div>"}];
 function courseManualMarkup325(manual,instructor=false){
   return '<details class="courseManual325"><summary><span><strong>'+manual.title+'</strong><small>'+(instructor?'受理・研修時の指導内容を確認':'学科マニュアルを読む')+'</small></span><span class="courseManualChevron325" aria-hidden="true">›</span></summary>'+(instructor?'<div class="courseManualInstructor325">各項目を説明し、研修生の理解を確認してください。</div>':'')+manual.html+'</details>';
 }
@@ -4392,8 +4392,6 @@ textarea{min-height:90px}
 .courseManualImportant325{margin-top:10px;background:#fff3f1;border-left:3px solid #b42318;border-radius:6px;padding:9px 11px;color:#8f241b}
 .courseManualImportant325 p{margin:5px 0 0;font-size:13px}
 .courseManualInstructor325{font-size:12px;color:#315778;background:#f5f9fd;padding:9px 14px;border-top:1px solid #dbe4ee}
-#traineeCourseManual325{margin-bottom:16px;scroll-margin-top:16px}
-#traineeCourseManual325>.courseManual325{margin-top:0}
 </style></head><body>${body}<script>${script}</script></body></html>`, {headers:{"content-type":"text/html; charset=utf-8"}});
 
 
@@ -4451,7 +4449,6 @@ const PUBLIC_BODY = `
       <div class="portalAccountActions191"><button class="btn small" type="button" onclick="editPlayerName()">名前変更</button><button id="traineeLogoutBtn" class="btn small" type="button" onclick="traineeLogout()">ログアウト</button></div>
     </div>
     <a class="portalManual191" href="/video-manual"><span class="portalManualIcon191" aria-hidden="true"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4z" fill="currentColor" stroke="none"/></svg></span><span class="portalManualText191"><strong>動画マニュアル</strong><small>操作方法や困ったときの確認はこちら</small></span><span class="portalManualArrow191" aria-hidden="true">›</span></a>
-    <div id="traineeCourseManual325">${COURSE_MANUALS_325.map(manual=>courseManualMarkup325(manual)).join("")}</div>
     <div class="section">研修記録</div>
     <div id="mySummary"></div>
     <div id="trainingLimitNotice" class="trainingLimitNotice">
@@ -4562,18 +4559,6 @@ const PUBLIC_BODY = `
 </div></div>`;
 
 const PUBLIC_SCRIPT = String.raw`
-${COURSE_MANUAL_CLIENT_325}
-function openCourseManual325(title){
- const manual=courseManualForTitle325(title,courseManuals325);
- if(!manual)return;
- const index=courseManuals325.indexOf(manual);
- const detail=document.querySelectorAll("#traineeCourseManual325 > .courseManual325")[index];
- if(detail){detail.open=true;detail.scrollIntoView({block:"start",behavior:"smooth"});detail.querySelector("summary")?.focus({preventScroll:true});}
-}
-function currentCourseManualButton325(title){
- return courseManualForTitle325(title,courseManuals325)?'<button class="btn small courseManualOpen325" type="button" onclick="openCourseManual325(decodeURIComponent(this.dataset.title))" data-title="'+esc(encodeURIComponent(title||""))+'" style="width:100%;margin-top:8px">学科マニュアルを確認</button>':"";
-}
-
 let selectedTraining=null,myProfile=null;
 const statusLabels={pending:'承認待ち',reserved:'予約確定',completed:'受講済み',retake:'再受講',absent:'欠席',cancelled:'キャンセル',expired:'希望日時超過'};
 
@@ -4695,7 +4680,6 @@ async function load(){
      el.innerHTML=
        '<div class="card">'+
          '<div class="title">'+esc(current.title||'研修')+'</div>'+
-         currentCourseManualButton325(current.title)+
          '<div class="notice error" style="margin-top:8px"><b>前回研修のアンケート回答が必要です。</b><br>アンケート回答後に、この研修を申請できます。</div>'+
          '<button class="btn primary" style="width:100%;margin-top:8px" type="button" onclick="openSurveyModal()">アンケート回答へ</button>'+
        '</div>';
@@ -4735,7 +4719,6 @@ async function load(){
    el.innerHTML=
      '<div class="card profileCard">'+
        '<div class="title">'+esc(current.title||'研修')+'</div>'+
-         currentCourseManualButton325(current.title)+
        (reserved?'<div class="portalReservation"><b>予約確定</b><div>'+esc([latest.confirmed_date,latest.confirmed_time].filter(Boolean).join(' '))+'</div><div>担当教官：'+esc(latest.assigned_instructor||'未設定')+'</div></div>':'')+
        '<div class="between" style="margin-top:10px">'+
          '<span class="sub">'+message+'</span>'+
