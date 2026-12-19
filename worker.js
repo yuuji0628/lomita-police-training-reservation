@@ -39,13 +39,315 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.25.7";
+const APP_VERSION="3.26.0";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["学科6の教官用マニュアルを修正","1.5の車両強盗・ギャングジョブの自動付与とIDカード確認、自動付与一覧への1.5追加"];
+const APP_CHANGELOG=["本採用筆記試験機能を追加","問題登録・受験許可・時間制限・解答保存・選択式自動採点・記述式採点・本採用判定連携"];
+
+// v3.26.0: authenticated written examination, versioned question bank and attempt snapshots.
+const writtenExamDbReady326=new WeakSet();
+const writtenExamProgramsReady326=new WeakSet();
+async function ensureWrittenExam326(env){
+  if(writtenExamDbReady326.has(env.DB))return;
+  await env.DB.batch([
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS written_exam_settings326(id INTEGER PRIMARY KEY CHECK(id=1),revision INTEGER NOT NULL DEFAULT 0,config_json TEXT NOT NULL DEFAULT '{}',updated_at INTEGER NOT NULL DEFAULT 0,updated_by TEXT NOT NULL DEFAULT '')"),
+    env.DB.prepare("INSERT OR IGNORE INTO written_exam_settings326(id) VALUES(1)"),
+    env.DB.prepare("CREATE TABLE IF NOT EXISTS written_exam_attempts326(reservation_id INTEGER PRIMARY KEY,training_id INTEGER NOT NULL,trainee_key TEXT NOT NULL,config_revision INTEGER NOT NULL,snapshot_json TEXT NOT NULL,pass_score INTEGER NOT NULL,minutes INTEGER NOT NULL,status TEXT NOT NULL,answers_json TEXT NOT NULL DEFAULT '{}',grades_json TEXT NOT NULL DEFAULT '{}',score INTEGER,authorized_at INTEGER NOT NULL,authorized_by TEXT NOT NULL,started_at INTEGER NOT NULL DEFAULT 0,deadline_at INTEGER NOT NULL DEFAULT 0,submitted_at INTEGER NOT NULL DEFAULT 0,graded_at INTEGER NOT NULL DEFAULT 0,graded_by TEXT NOT NULL DEFAULT '',revision INTEGER NOT NULL DEFAULT 0,submission_reason TEXT NOT NULL DEFAULT '',leave_count INTEGER NOT NULL DEFAULT 0,last_left_at INTEGER NOT NULL DEFAULT 0)"),
+    env.DB.prepare("CREATE INDEX IF NOT EXISTS written_exam_attempts326_status ON written_exam_attempts326(status,authorized_at)")
+  ]);
+  writtenExamDbReady326.add(env.DB);
+}
+const writtenExamDefault326=()=>({enabled:false,minutes:30,pass_score:80,shuffle_questions:true,shuffle_choices:true,questions:[]});
+function writtenExamParse326(value,fallback){try{const v=JSON.parse(value);return v===null?fallback:v}catch(_){return fallback}}
+function writtenExamText326(v,max){return typeof v==='string'?v.trim().slice(0,max):''}
+function writtenExamActor326(a){return String(a?.name||a?.display_name||a?.username||'教官')+' (#'+Number(a?.id||0)+')'}
+async function writtenExamSettings326(env){
+  const r=await env.DB.prepare("SELECT revision,config_json,updated_at,updated_by FROM written_exam_settings326 WHERE id=1").first();
+  return {revision:Number(r?.revision||0),config:{...writtenExamDefault326(),...writtenExamParse326(r?.config_json,{})},updated_at:Number(r?.updated_at||0),updated_by:String(r?.updated_by||'')};
+}
+function validateWrittenExam326(input){
+  if(!input||typeof input!=='object')throw Error('設定が不正です');
+  const minutes=Number(input.minutes),pass_score=Number(input.pass_score);
+  if(!Number.isInteger(minutes)||minutes<1||minutes>180)throw Error('制限時間は1〜180分で設定してください');
+  if(!Number.isInteger(pass_score)||pass_score<1||pass_score>100)throw Error('合格点は1〜100点で設定してください');
+  if(!Array.isArray(input.questions)||input.questions.length>60)throw Error('問題は60問以内で登録してください');
+  const questions=input.questions.map((q,index)=>{
+    const n=index+1, text=writtenExamText326(q?.text,1200),points=Number(q?.points);
+    if(!text)throw Error('第'+n+'問：問題文を入力してください');
+    if(!Number.isInteger(points)||points<1||points>100)throw Error('第'+n+'問：配点は1〜100の整数です');
+    if(q.type==='choice'){
+      if(!Array.isArray(q.choices)||q.choices.length<2||q.choices.length>6)throw Error('第'+n+'問：選択肢は2〜6個です');
+      const choices=q.choices.map(x=>writtenExamText326(x,400)),correct=Number(q.correct);
+      if(choices.some(x=>!x)||new Set(choices).size!==choices.length)throw Error('第'+n+'問：空欄や重複した選択肢を修正してください');
+      if(!Number.isInteger(correct)||correct<0||correct>=choices.length)throw Error('第'+n+'問：正解を選択してください');
+      return {type:'choice',text,points,choices,correct};
+    }
+    if(q.type==='essay')return {type:'essay',text,points,rubric:writtenExamText326(q.rubric,1600)};
+    throw Error('第'+n+'問：出題形式が不正です');
+  });
+  if(input.enabled===true&&!questions.length)throw Error('公開するには1問以上登録してください');
+  return {enabled:input.enabled===true,minutes,pass_score,shuffle_questions:input.shuffle_questions===true,shuffle_choices:input.shuffle_choices===true,questions};
+}
+function writtenExamShuffle326(array){
+  const a=array.slice();
+  for(let i=a.length-1;i>0;i--){
+    const b=new Uint32Array(1);crypto.getRandomValues(b);const j=b[0]%(i+1);
+    [a[i],a[j]]=[a[j],a[i]];
+  }
+  return a;
+}
+function writtenExamSnapshot326(config){
+  const ordered=config.shuffle_questions?writtenExamShuffle326(config.questions):config.questions.slice();
+  return ordered.map((q,i)=>{
+    const question={id:'q'+(i+1),type:q.type,text:q.text,points:q.points};
+    if(q.type==='choice'){
+      let options=q.choices.map((text,index)=>({text,original:index}));
+      if(config.shuffle_choices)options=writtenExamShuffle326(options);
+      question.choices=options.map(x=>x.text);question.correct=options.findIndex(x=>x.original===q.correct);
+    }else question.rubric=q.rubric||'';
+    return question;
+  });
+}
+function writtenExamCleanAnswers326(snapshot,input){
+  if(!input||typeof input!=='object'||Array.isArray(input))throw Error('回答データが不正です');
+  const answers={};
+  for(const q of snapshot){
+    if(!Object.prototype.hasOwnProperty.call(input,q.id))continue;
+    const v=input[q.id];
+    if(q.type==='choice'){
+      if(v===null||v==='')continue;
+      if(!Number.isInteger(v)||v<0||v>=q.choices.length)throw Error('選択肢が不正です');
+      answers[q.id]=v;
+    }else{
+      if(typeof v!=='string'||v.length>2000)throw Error('記述回答は2000文字以内です');
+      answers[q.id]=v;
+    }
+  }
+  return answers;
+}
+function writtenExamScore326(snapshot,answers,essayGrades){
+  const grades={};let earned=0,total=0,needsReview=false;
+  for(const q of snapshot){
+    total+=q.points;
+    if(q.type==='choice')grades[q.id]=answers[q.id]===q.correct?q.points:0;
+    else{
+      const g=essayGrades?.[q.id];
+      if(!Number.isInteger(g)||g<0||g>q.points){needsReview=true;continue}
+      grades[q.id]=g;
+    }
+    earned+=grades[q.id];
+  }
+  return {grades,earned,total,score:needsReview?null:(total?Math.round(earned*100/total):0),needsReview};
+}
+async function writtenExamReservation326(env,id){
+  return await env.DB.prepare("SELECT r.id,r.training_id,r.discord_id,r.player_name,r.status,r.assigned_instructor,r.exam_result,r.exam_score,COALESCE(t.title,'') title FROM reservations r JOIN trainings t ON t.id=r.training_id WHERE r.id=?").bind(id).first();
+}
+async function writtenExamAttempt326(env,id){
+  return await env.DB.prepare("SELECT * FROM written_exam_attempts326 WHERE reservation_id=?").bind(id).first();
+}
+function writtenExamKey326(s){return String(s||'').trim().toLowerCase()}
+async function writtenExamInstructorName326(env,actor){
+  if(!actor)return '';
+  if(actor.role==='owner')return '';
+  if(actor.username){
+    const r=await env.DB.prepare("SELECT i.name FROM instructors i JOIN admin_accounts a ON a.discord_user_id=i.discord_user_id WHERE a.id=? AND a.active=1").bind(actor.id).first();
+    return String(r?.name||'');
+  }
+  return String(actor.name||'');
+}
+async function writtenExamCanManage326(env,actor,reservation){
+  if(actor?.role==='owner')return true;
+  if(actor?.role!=='instructor')return false;
+  const name=writtenExamKey326(await writtenExamInstructorName326(env,actor));
+  return !!name&&name===writtenExamKey326(reservation?.assigned_instructor);
+}
+async function writtenExamEligible326(env,profile,reservation){
+  if(!profile||!reservation||!isFinalEmploymentExamTitle(reservation.title))return false;
+  const key=String(profile.discord_id||profile.login_name||profile.player_name||'').trim();
+  if(!key||writtenExamKey326(key)!==writtenExamKey326(reservation.discord_id))return false;
+  if(reservation.status!=='reserved')return false;
+  if(!writtenExamProgramsReady326.has(env.DB)){await ensureTrainingPrograms(env);writtenExamProgramsReady326.add(env.DB);}
+  const p=await env.DB.prepare("SELECT p.training_id,p.id AS program_id,COALESCE(p.sort_order,0) sort_order FROM training_programs p JOIN trainings t ON t.id=p.training_id WHERE COALESCE(p.active,1)=1 AND NOT EXISTS (SELECT 1 FROM reservations r WHERE r.training_id=p.training_id AND r.status='completed' AND lower(trim(COALESCE(r.discord_id,'')))=lower(trim(?))) ORDER BY COALESCE(p.sort_order,0),p.id LIMIT 1").bind(key).first();
+  if(Number(p?.training_id)!==Number(reservation.training_id))return false;
+  const prior=await env.DB.prepare("SELECT r.id FROM training_programs p JOIN reservations r ON r.training_id=p.training_id WHERE COALESCE(p.active,1)=1 AND (COALESCE(p.sort_order,0) < ? OR (COALESCE(p.sort_order,0)=? AND p.id<?)) AND r.status='completed' AND lower(trim(COALESCE(r.discord_id,'')))=lower(trim(?)) ORDER BY COALESCE(p.sort_order,0) DESC,p.id DESC,r.id DESC LIMIT 1").bind(p.sort_order,p.sort_order,p.program_id,key).first();
+  if(prior&&Number(prior.id)>=Number(reservation.id))return false;
+  const latest=await env.DB.prepare("SELECT id FROM reservations WHERE training_id=? AND lower(trim(COALESCE(discord_id,'')))=lower(trim(?)) ORDER BY id DESC LIMIT 1").bind(reservation.training_id,key).first();
+  return Number(latest?.id)===Number(reservation.id);
+}
+async function writtenExamFinish326(env,attempt,answers,reason){
+  if(attempt.status!=='in_progress')return attempt;
+  const now=Date.now();
+  const expired=now>=Number(attempt.deadline_at);
+  if(reason==='timeout'&&!expired)return attempt;
+  const snapshot=writtenExamParse326(attempt.snapshot_json,[]);
+  // After expiry, accept only answers already stored before the deadline.
+  const clean=writtenExamCleanAnswers326(snapshot,expired?writtenExamParse326(attempt.answers_json,{}):answers);
+  const result=writtenExamScore326(snapshot,clean,{});
+  const status=result.needsReview?'submitted':'graded';
+  const updated=await env.DB.prepare("UPDATE written_exam_attempts326 SET answers_json=?,grades_json=?,score=?,status=?,submitted_at=?,graded_at=?,graded_by=?,submission_reason=?,revision=revision+1 WHERE reservation_id=? AND status='in_progress' AND revision=?").bind(JSON.stringify(clean),JSON.stringify(result.grades),result.score,status,expired?Number(attempt.deadline_at):now,result.needsReview?0:now,result.needsReview?'':'自動採点',expired?'timeout':'submitted',attempt.reservation_id,attempt.revision).run();
+  const latest=await writtenExamAttempt326(env,attempt.reservation_id);
+  if(!Number(updated?.meta?.changes||0)&&latest?.status==='in_progress')return latest;
+  return latest;
+}
+async function writtenExamExpire326(env,attempt){
+  if(attempt?.status==='in_progress'&&Date.now()>=Number(attempt.deadline_at)){
+    for(let i=0;i<3&&attempt?.status==='in_progress';i++)attempt=await writtenExamFinish326(env,attempt,{},'timeout');
+  }
+  return attempt;
+}
+async function runWrittenExamTimeouts326(env,limit=10){
+  await ensureWrittenExam326(env);
+  const rows=(await env.DB.prepare("SELECT w.* FROM written_exam_attempts326 w JOIN reservations r ON r.id=w.reservation_id WHERE w.status='in_progress' AND w.deadline_at<=? AND r.status='reserved' ORDER BY w.deadline_at LIMIT ?").bind(Date.now(),Math.min(10,Math.max(1,Number(limit)||10))).all()).results||[];
+  for(const attempt of rows){try{await writtenExamExpire326(env,attempt)}catch(e){console.error('written exam timeout',attempt.reservation_id,String(e))}}
+}
+function writtenExamPublic326(attempt){
+  if(!attempt)return {status:'not_authorized',server_now:Date.now()};
+  const snapshot=writtenExamParse326(attempt.snapshot_json,[]);
+  const active=attempt.status==='in_progress';
+  const completed=attempt.status==='submitted'||attempt.status==='graded';
+  return {status:attempt.status,minutes:attempt.minutes,pass_score:attempt.pass_score,question_count:snapshot.length,server_now:Date.now(),deadline_at:attempt.deadline_at,revision:attempt.revision,submitted_at:attempt.submitted_at,score:attempt.status==='graded'?attempt.score:null,passed:attempt.status==='graded'?Number(attempt.score)>=Number(attempt.pass_score):null,submission_reason:completed?attempt.submission_reason:null,questions:active?snapshot.map(q=>({id:q.id,type:q.type,text:q.text,points:q.points,...(q.type==='choice'?{choices:q.choices}:{})})):[],answers:active?writtenExamParse326(attempt.answers_json,{}):{}};
+}
+function writtenExamAdminResult326(attempt){
+  if(!attempt)return {status:'not_authorized'};
+  const snapshot=writtenExamParse326(attempt.snapshot_json,[]);
+  const finished=['submitted','graded'].includes(attempt.status);
+  return {status:attempt.status,minutes:attempt.minutes,pass_score:attempt.pass_score,score:attempt.score,question_count:snapshot.length,authorized_at:attempt.authorized_at,authorized_by:attempt.authorized_by,started_at:attempt.started_at,deadline_at:attempt.deadline_at,submitted_at:attempt.submitted_at,graded_at:attempt.graded_at,graded_by:attempt.graded_by,submission_reason:attempt.submission_reason,leave_count:Number(attempt.leave_count||0),last_left_at:Number(attempt.last_left_at||0),revision:attempt.revision,questions:finished?snapshot:[],answers:finished?writtenExamParse326(attempt.answers_json,{}):{},grades:finished?writtenExamParse326(attempt.grades_json,{}):{}};
+}
+async function writtenExamRoute326(request,env,path,method,getAdminAccount){
+  const url=new URL(request.url);
+  const admin=path==='/admin/written-exam'||path.startsWith('/api/admin/written-exam');
+  const actor=admin?await getAdminAccount():null;
+  const profile=!admin?await getTraineeSession(request,env):null;
+  if(admin&&!actor)return path.startsWith('/api/')?json({error:'教官としてログインしてください'},401):Response.redirect(url.origin+'/admin',302);
+  if(!admin&&!profile)return path.startsWith('/api/')?json({error:'研修生としてログインしてください'},401):Response.redirect(url.origin+'/trainee',302);
+  if(method!=='GET'&&request.headers.get('origin')!==url.origin)return json({error:'不正なリクエストです'},403);
+  if(method!=='GET'&&!String(request.headers.get('content-type')||'').includes('application/json'))return json({error:'JSONが必要です'},415);
+  if(Number(request.headers.get('content-length')||0)>1000000)return json({error:'データが大きすぎます'},413);
+  await ensureWrittenExam326(env);
+  if(path==='/admin/written-exam'&&method==='GET'){
+    const r=html('本採用筆記試験 管理',writtenExamAdminBody326(actor.role==='owner'),WRITTEN_EXAM_ADMIN_SCRIPT326);r.headers.set('cache-control','private, no-store');return r;
+  }
+  if(path==='/trainee/written-exam'&&method==='GET'){
+    const r=html('本採用筆記試験',WRITTEN_EXAM_TRAINEE_BODY326,WRITTEN_EXAM_TRAINEE_SCRIPT326);r.headers.set('cache-control','private, no-store');return r;
+  }
+  if(path==='/api/admin/written-exam/settings'){
+    if(actor.role!=='owner')return json({error:'システム管理者のみ変更できます'},403);
+    if(method==='GET')return json(await writtenExamSettings326(env));
+    if(method!=='PUT')return json({error:'method'},405);
+    const b=await request.json().catch(()=>null);let config;
+    try{config=validateWrittenExam326(b?.config)}catch(e){return json({error:e.message},400)}
+    const revision=Number(b?.revision);
+    if(!Number.isInteger(revision))return json({error:'設定画面を更新してください'},409);
+    const r=await env.DB.prepare("UPDATE written_exam_settings326 SET config_json=?,revision=revision+1,updated_at=?,updated_by=? WHERE id=1 AND revision=?").bind(JSON.stringify(config),Date.now(),writtenExamActor326(actor),revision).run();
+    if(!Number(r?.meta?.changes||0))return json({error:'他の管理者が更新済みです。再読み込みしてください'},409);
+    return json(await writtenExamSettings326(env));
+  }
+  if(path==='/api/admin/written-exam/list'&&method==='GET'){
+    await runWrittenExamTimeouts326(env);
+    const instructor=actor.role==='owner'?'':writtenExamKey326(await writtenExamInstructorName326(env,actor));
+    if(actor.role!=='owner'&&!instructor)return json({error:'担当教官を特定できません'},403);
+    const rows=(await env.DB.prepare("SELECT r.id,r.player_name,r.status,r.assigned_instructor,t.title,w.status AS written_status,w.score,w.pass_score,w.authorized_at,w.submitted_at,w.graded_at FROM reservations r JOIN trainings t ON t.id=r.training_id LEFT JOIN written_exam_attempts326 w ON w.reservation_id=r.id WHERE instr(t.title,'本採用')>0 AND instr(t.title,'試験')>0 AND (r.status='reserved' OR w.reservation_id IS NOT NULL) AND (?=1 OR lower(trim(COALESCE(r.assigned_instructor,'')))=?) ORDER BY CASE WHEN r.status='reserved' THEN 0 ELSE 1 END,r.id DESC LIMIT 150").bind(actor.role==='owner'?1:0,instructor).all()).results||[];
+    return json({rows,enabled:(await writtenExamSettings326(env)).config.enabled});
+  }
+  const id=Number(url.searchParams.get('reservation')||0);
+  if(!Number.isSafeInteger(id)||id<=0)return json({error:'対象の予約を選択してください'},400);
+  const reservation=await writtenExamReservation326(env,id);
+  if(!reservation||!isFinalEmploymentExamTitle(reservation.title))return json({error:'対象の本採用試験が見つかりません'},404);
+  let attempt=await writtenExamAttempt326(env,id);
+  if(attempt&&(Number(attempt.training_id)!==Number(reservation.training_id)||attempt.trainee_key!==writtenExamKey326(reservation.discord_id)))return json({error:'受験記録と予約情報が一致しません。管理者に確認してください'},409);
+  if(admin){
+    if(!(await writtenExamCanManage326(env,actor,reservation)))return json({error:'担当教官または管理者のみ操作できます'},403);
+    attempt=await writtenExamExpire326(env,attempt);
+    if(path==='/api/admin/written-exam/attempt'&&method==='GET'){
+      const settings=await writtenExamSettings326(env);
+      return json({reservation,attempt:writtenExamAdminResult326(attempt),published:settings.config.enabled,question_count:settings.config.questions.length});
+    }
+    if(path==='/api/admin/written-exam/authorize'&&method==='POST'){
+      if(reservation.status!=='reserved'||!String(reservation.assigned_instructor||'').trim())return json({error:'予約を確定し、担当教官を設定してください'},409);
+      if(attempt)return json({error:'この予約の受験は既に許可済みです'},409);
+      const {config,revision}=await writtenExamSettings326(env);
+      if(!config.enabled||!config.questions.length)return json({error:'問題が未公開です。管理者が問題を設定してください'},409);
+      const snapshot=writtenExamSnapshot326(config);
+      const r=await env.DB.prepare("INSERT OR IGNORE INTO written_exam_attempts326(reservation_id,training_id,trainee_key,config_revision,snapshot_json,pass_score,minutes,status,authorized_at,authorized_by) VALUES(?,?,?,?,?,?,?,'authorized',?,?)").bind(id,reservation.training_id,writtenExamKey326(reservation.discord_id),revision,JSON.stringify(snapshot),config.pass_score,config.minutes,Date.now(),writtenExamActor326(actor)).run();
+      if(!Number(r?.meta?.changes||0))return json({error:'既に受験許可済みです'},409);
+      return json({ok:true,attempt:writtenExamAdminResult326(await writtenExamAttempt326(env,id))});
+    }
+    if(path==='/api/admin/written-exam/grade'&&method==='POST'){
+      if(!attempt||attempt.status!=='submitted')return json({error:'提出済み・未採点の試験のみ採点できます'},409);
+      const b=await request.json().catch(()=>({}));
+      const revision=Number(b.revision);
+      if(revision!==attempt.revision)return json({error:'試験が更新されました。再読み込みしてください'},409);
+      const snapshot=writtenExamParse326(attempt.snapshot_json,[]),answers=writtenExamParse326(attempt.answers_json,{});
+      const grades=b.grades||{};
+      if(snapshot.some(q=>q.type==='essay'&&(!Number.isInteger(grades[q.id])||grades[q.id]<0||grades[q.id]>q.points)))return json({error:'すべての記述問題の得点を配点の範囲で入力してください'},400);
+      const result=writtenExamScore326(snapshot,answers,grades);
+      if(result.needsReview)return json({error:'採点が完了していません'},400);
+      const r=await env.DB.prepare("UPDATE written_exam_attempts326 SET grades_json=?,score=?,status='graded',graded_at=?,graded_by=?,revision=revision+1 WHERE reservation_id=? AND status='submitted' AND revision=?").bind(JSON.stringify(result.grades),result.score,Date.now(),writtenExamActor326(actor),id,attempt.revision).run();
+      if(!Number(r?.meta?.changes||0))return json({error:'他の教官が採点済みです'},409);
+      return json({ok:true,attempt:writtenExamAdminResult326(await writtenExamAttempt326(env,id))});
+    }
+    return json({error:'not found'},404);
+  }
+  const key=writtenExamKey326(profile.discord_id||profile.login_name||profile.player_name);
+  if(!key||key!==writtenExamKey326(reservation.discord_id)||attempt&&key!==attempt.trainee_key)return json({error:'この予約は本人のものではありません'},403);
+  if(path==='/api/trainee/written-exam/attempt'&&method==='GET'){
+    if(attempt?.status==='in_progress'&&!(await writtenExamEligible326(env,profile,reservation)))return json({error:'現在受講可能な研修ではありません'},409);
+    if(reservation.status!=='reserved'&&!['submitted','graded'].includes(attempt?.status))return json({error:'受験可能な予約ではありません'},409);
+    attempt=await writtenExamExpire326(env,attempt);
+    return json({reservation:{id,title:reservation.title,status:reservation.status},attempt:writtenExamPublic326(attempt)});
+  }
+  if(path==='/api/trainee/written-exam/start'){
+    await resetExpiredTrainingCycles(env,Number(profile.id||0));
+    const refreshed=await writtenExamReservation326(env,id);
+    if(!refreshed||refreshed.status!=='reserved')return json({error:'現在受験できる予約ではありません'},409);
+  }
+  if(!(await writtenExamEligible326(env,profile,reservation)))return json({error:'現在の研修として受験できる確定済み予約ではありません'},409);
+  if(!attempt)return json({error:'担当教官の受験許可をお待ちください'},409);
+  attempt=await writtenExamExpire326(env,attempt);
+  if(path==='/api/trainee/written-exam/start'&&method==='POST'){
+    if(attempt.status==='authorized'){
+      if(await getBlockingSurveyForTrainee(env,key))return json({error:'前回の研修アンケートに回答してください'},409);
+      const now=Date.now();
+      await env.DB.prepare("UPDATE written_exam_attempts326 SET status='in_progress',started_at=?,deadline_at=?,revision=revision+1 WHERE reservation_id=? AND status='authorized' AND revision=?").bind(now,now+attempt.minutes*60000,id,attempt.revision).run();
+      attempt=await writtenExamAttempt326(env,id);
+    }
+    return json({attempt:writtenExamPublic326(attempt)});
+  }
+  if(path==='/api/trainee/written-exam/leave'&&method==='POST'){
+    if(attempt.status==='in_progress')await env.DB.prepare("UPDATE written_exam_attempts326 SET leave_count=leave_count+1,last_left_at=? WHERE reservation_id=? AND status='in_progress' AND deadline_at>?").bind(Date.now(),id,Date.now()).run();
+    return json({ok:true});
+  }
+  if(path==='/api/trainee/written-exam/answer'&&method==='PUT'){
+    if(attempt.status!=='in_progress')return json({attempt:writtenExamPublic326(attempt)});
+    const b=await request.json().catch(()=>({}));let answers;
+    try{answers=writtenExamCleanAnswers326(writtenExamParse326(attempt.snapshot_json,[]),b.answers)}catch(e){return json({error:e.message},400)}
+    if(Number(b.revision)!==attempt.revision)return json({error:'回答が別の端末で更新されました。画面を再読み込みしてください',attempt:writtenExamPublic326(attempt)},409);
+    const now=Date.now();
+    const r=await env.DB.prepare("UPDATE written_exam_attempts326 SET answers_json=?,revision=revision+1 WHERE reservation_id=? AND status='in_progress' AND revision=? AND deadline_at>?").bind(JSON.stringify(answers),id,attempt.revision,now).run();
+    const latest=await writtenExamExpire326(env,await writtenExamAttempt326(env,id));
+    if(!Number(r?.meta?.changes||0)&&latest.status==='in_progress')return json({error:'回答が更新されました。再読み込みしてください',attempt:writtenExamPublic326(latest)},409);
+    return json({attempt:writtenExamPublic326(latest)});
+  }
+  if(path==='/api/trainee/written-exam/submit'&&method==='POST'){
+    if(attempt.status!=='in_progress')return json({attempt:writtenExamPublic326(attempt)});
+    const b=await request.json().catch(()=>({}));let answers;
+    try{answers=writtenExamCleanAnswers326(writtenExamParse326(attempt.snapshot_json,[]),b.answers)}catch(e){return json({error:e.message},400)}
+    if(Number(b.revision)!==attempt.revision)return json({error:'回答が更新されました。再読み込みしてください',attempt:writtenExamPublic326(attempt)},409);
+    const result=await writtenExamFinish326(env,attempt,answers,'submitted');
+    if(result.status==='in_progress')return json({error:'回答が更新されました。再度提出してください',attempt:writtenExamPublic326(result)},409);
+    return json({attempt:writtenExamPublic326(result)});
+  }
+  return json({error:'not found'},404);
+}
+
+const WRITTEN_EXAM_TRAINEE_BODY326="<style>.we326{max-width:760px;margin:auto;padding:12px 12px 36px}\n.we326 .weHeader{background:#102b46;color:#fff;padding:18px;border-radius:12px;margin:0 0 12px}\n.we326 .weHeader .weKicker{font-size:12px;color:#d4e3f3;font-weight:800}\n.we326 .weHeader h1{font-size:24px;margin:7px 0;color:#fff;line-height:1.35}\n.we326 .weHeader a{color:#fff;text-decoration:none;font-weight:800;font-size:13px}\n.we326 .wePanel{background:#fff;border:1px solid #cedbe8;padding:16px;border-radius:12px;margin:11px 0;color:#142c46}\n.we326 h2{font-size:19px;margin:0 0 12px;color:#173d67}\n.we326 h3{font-size:15px;margin:0 0 8px;color:#173d67}\n.we326 .weMuted{color:#526579;font-size:13px;line-height:1.6}\n.we326 .weError{background:#fff2f0;color:#a72d22;border:1px solid #f1c2bc;padding:10px;border-radius:8px;white-space:pre-wrap}\n.we326 .weSuccess{background:#edf7ee;color:#176e38;border:1px solid #bfe1c6;padding:10px;border-radius:8px}\n.we326 .weRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.we326 .weGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}\n.we326 .weField{display:block;margin:10px 0;font-size:13px;font-weight:800;color:#354d66}\n.we326 .weField input,.we326 .weField textarea,.we326 .weField select{display:block;width:100%;margin-top:5px;padding:10px;border:1px solid #c9d7e5;border-radius:8px;background:#fff;color:#132e4c;font-size:16px;min-height:42px;box-sizing:border-box}\n.we326 .weField textarea{resize:vertical;min-height:85px;white-space:pre-wrap}\n.we326 .weCheck{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;margin:6px 0}\n.we326 .weCheck input,.we326 .weOption input{width:20px!important;height:20px!important;min-height:0!important;flex:none;margin:0;accent-color:#164f92}\n.we326 .weQuestion{padding:14px;border:1px solid #d6e2ec;border-radius:10px;margin:11px 0;background:#f8fbff;overflow-wrap:anywhere;min-width:0}\n.we326 .weOption{display:flex;gap:9px;align-items:flex-start;border:1px solid #d2deea;background:#fff;border-radius:9px;margin:7px 0;padding:11px;font-size:15px;line-height:1.55;color:#16344f;cursor:pointer;white-space:pre-wrap;overflow-wrap:anywhere}\n.we326 .weOption:has(input:checked){border-color:#164f92;background:#eaf3ff}\n.we326 .wePrompt{white-space:pre-wrap;font-size:16px;line-height:1.6;margin:10px 0;color:#142c46}\n.we326 .weTimer{position:sticky;top:0;z-index:10;background:#102b46;color:#fff;border-radius:10px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;box-shadow:0 4px 12px #142c4622;gap:10px;flex-wrap:wrap}\n.we326 .weClock{font-size:22px;font-weight:900;font-variant-numeric:tabular-nums}\n.we326 .weScore{font-size:32px;font-weight:900;color:#173d67;font-variant-numeric:tabular-nums}\n.we326 .weQuestionHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.we326 .weTag{font-size:11px;border-radius:15px;background:#e8f0f9;color:#173d67;padding:4px 8px;font-weight:800}\n.we326 .weFull{width:100%;display:block;text-align:center}\n.we326 .weListItem{border:1px solid #d6e2ec;border-radius:9px;padding:12px;margin:7px 0}\n.we326 .weListItem strong{overflow-wrap:anywhere}\n.we326 [hidden]{display:none!important}\n@media(max-width:480px){.we326{padding:8px 8px 24px}.we326 .wePanel{padding:12px}.we326 .weQuestion{padding:11px}.we326 .weHeader h1{font-size:21px}.we326 .weGrid{grid-template-columns:1fr 1fr}}\n</style><main class=\"we326\"><div class=\"weHeader\"><div class=\"weKicker\">LOMITA POLICE</div><h1>本採用筆記試験</h1><a href=\"/trainee\">← 戻る</a></div><div id=\"weMessage\" aria-live=\"polite\"></div><div id=\"weRoot\"><div class=\"wePanel\">読み込み中…</div></div></main>";
+const WRITTEN_EXAM_TRAINEE_SCRIPT326="const WID=Number(new URLSearchParams(location.search).get('reservation')||0),ROOT=document.getElementById('weRoot'),MSG=document.getElementById('weMessage');\nconst escape326=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst api326=async(action,method='GET',data=null)=>{\n const r=await fetch('/api/trainee/written-exam/'+action+'?reservation='+WID,{method,cache:'no-store',headers:{'content-type':'application/json'},...(data!==null?{body:JSON.stringify(data)}:{})});\n const d=await r.json().catch(()=>({}));if(!r.ok){const e=Error(d.error||'通信に失敗しました');e.payload=d;throw e}return d;\n};\nlet attempt=null,answers={},revision=0,dirty=false,busy=false,saveTimer=null,timer=null,clockOffset=0,ending=false,conflict=false;\nconst message326=(text='',error=false)=>{MSG.textContent=text;MSG.className=text?(error?'weError':'weSuccess'):''};\nfunction sync326(a,reset=true){\n attempt=a;revision=Number(a.revision||0);clockOffset=Number(a.server_now||Date.now())-Date.now();\n if(reset)answers={...(a.answers||{})};\n}\nconst status326={'not_authorized':'受験許可待ち',authorized:'受験可能',in_progress:'受験中',submitted:'採点待ち',graded:'採点済み'};\nfunction progress326(){\n const el=document.getElementById('weProgress');if(!el||!attempt)return;\n const n=attempt.questions.filter(q=>q.type==='choice'?Number.isInteger(answers[q.id]):String(answers[q.id]||'').trim().length>0).length;\n el.textContent=n+' / '+attempt.questions.length+' 問回答';\n}\nfunction render326(){\n clearInterval(timer);clearTimeout(saveTimer);\n const a=attempt;\n if(!a){ROOT.innerHTML='<div class=\"wePanel\">読み込み中…</div>';return}\n if(a.status==='not_authorized'){ROOT.innerHTML='<div class=\"wePanel\"><h2>受験許可待ち</h2><p class=\"weMuted\">担当教官が受験を許可すると、試験を開始できます。</p><button class=\"btn primary weFull\" id=\"weReload\">再読み込み</button></div>';document.getElementById('weReload').onclick=load326;return}\n if(a.status==='authorized'){\n  ROOT.innerHTML='<div class=\"wePanel\"><span class=\"weTag\">受験可能</span><h2 style=\"margin-top:12px\">本採用筆記試験</h2><div class=\"weGrid\"><div><div class=\"weMuted\">問題数</div><strong>'+a.question_count+'問</strong></div><div><div class=\"weMuted\">制限時間</div><strong>'+a.minutes+'分</strong></div><div><div class=\"weMuted\">合格点</div><strong>'+a.pass_score+'点以上</strong></div><div><div class=\"weMuted\">満点</div><strong>100点</strong></div></div><p class=\"weMuted\">開始後は制限時間が進みます。途中で画面を閉じても時間は止まりません。回答は自動保存されます。受験中の画面切替は回数を記録します。</p><button class=\"btn primary weFull\" id=\"weStart\">試験を開始する</button></div>';\n  document.getElementById('weStart').onclick=async()=>{if(!confirm('試験を開始しますか？ 開始後は制限時間が進みます。'))return;const b=document.getElementById('weStart');b.disabled=true;try{sync326((await api326('start','POST',{})).attempt);render326()}catch(e){message326(e.message,true);b.disabled=false}};return;\n }\n if(a.status==='submitted'||a.status==='graded'){\n  const scored=a.status==='graded';\n  ROOT.innerHTML='<div class=\"wePanel\"><span class=\"weTag\">'+status326[a.status]+'</span><h2 style=\"margin-top:12px\">解答を提出しました</h2>'+(scored?'<div class=\"weScore\">'+escape326(a.score)+'点 / 100点</div><p class=\"'+(a.passed?'weSuccess':'weError')+'\">筆記試験基準：'+(a.passed?'到達':'未到達')+'（合格点 '+escape326(a.pass_score)+'点）</p>':'<p class=\"weMuted\">記述問題の採点を担当教官が行います。</p>')+'<p class=\"weMuted\">本採用の最終結果は教官が確定します。</p><button id=\"weReload\" class=\"btn small\">結果を更新</button> <a class=\"btn small\" href=\"/trainee\">ポータルへ</a></div>';\n  document.getElementById('weReload').onclick=load326;return;\n }\n if(a.status!=='in_progress'){ROOT.textContent='試験状態を確認してください。';return}\n ROOT.innerHTML='<div class=\"weTimer\"><div><div style=\"font-size:11px;color:#cbdcf1\">残り時間</div><div id=\"weClock\" class=\"weClock\">--:--</div></div><div id=\"weProgress\"></div></div><p id=\"weSaveStatus\" class=\"weMuted\" aria-live=\"polite\">回答は自動保存されます。</p>'+\n a.questions.map((q,i)=>'<section class=\"weQuestion\"><div class=\"weQuestionHead\"><strong>第'+(i+1)+'問</strong><span class=\"weTag\">'+q.points+'配点</span></div><div class=\"wePrompt\">'+escape326(q.text)+'</div>'+\n  (q.type==='choice'?q.choices.map((x,j)=>'<label class=\"weOption\"><input type=\"radio\" name=\"'+q.id+'\" data-id=\"'+q.id+'\" value=\"'+j+'\" '+(answers[q.id]===j?'checked':'')+'><span>'+escape326(x)+'</span></label>').join(''):'<label class=\"weField\">記述回答<textarea data-id=\"'+q.id+'\" maxlength=\"2000\" rows=\"5\" placeholder=\"回答を入力\">'+escape326(answers[q.id]||'')+'</textarea></label>')+'</section>').join('')+\n '<div class=\"wePanel\"><button class=\"btn primary weFull\" id=\"weSubmit\">解答を提出する</button><p class=\"weMuted\">提出後は回答を変更できません。</p></div>';\n ROOT.querySelectorAll('[data-id]').forEach(el=>{el.addEventListener(el.type==='radio'?'change':'input',()=>{\n  answers[el.dataset.id]=el.type==='radio'?Number(el.value):el.value;dirty=true;progress326();\n  const st=document.getElementById('weSaveStatus');if(st)st.textContent='保存待ち…';\n  clearTimeout(saveTimer);saveTimer=setTimeout(save326,350);\n })});\n document.getElementById('weSubmit').onclick=submit326;\n progress326();tick326();timer=setInterval(tick326,250);\n}\nasync function save326(){\n if(busy||!dirty||ending||conflict||attempt?.status!=='in_progress')return;\n busy=true;dirty=false;const snapshot={...answers};const st=document.getElementById('weSaveStatus');\n if(st)st.textContent='保存中…';\n try{\n  const d=await api326('answer','PUT',{answers:snapshot,revision});\n  if(d.attempt.status!=='in_progress'){sync326(d.attempt);render326();return}\n  sync326(d.attempt,false);if(st)st.textContent='保存済み';\n }catch(e){dirty=true;if(e.payload?.attempt&&e.payload.attempt.status==='in_progress')conflict=true;if(st)st.textContent=conflict?'別の端末から回答が更新されたため再読み込みが必要です。':'保存できませんでした。通信状態を確認してください。';message326(e.message,true);if(e.payload?.attempt&&e.payload.attempt.status!=='in_progress'){sync326(e.payload.attempt);render326()}}\n finally{busy=false;if(dirty&&!ending&&!conflict&&attempt?.status==='in_progress'){clearTimeout(saveTimer);saveTimer=setTimeout(save326,2500)}}\n}\nasync function waitSave326(){while(busy)await new Promise(r=>setTimeout(r,100))}\nasync function submit326(){\n if(ending||attempt?.status!=='in_progress')return;\n const unanswered=attempt.questions.filter(q=>q.type==='choice'?!Number.isInteger(answers[q.id]):!String(answers[q.id]||'').trim()).length;\n if(!confirm((unanswered?unanswered+'問未回答です。':'')+'解答を提出しますか？'))return;\n ending=true;clearTimeout(saveTimer);const b=document.getElementById('weSubmit');if(b)b.disabled=true;\n try{await waitSave326();if(attempt.status!=='in_progress')return;const d=await api326('submit','POST',{answers:{...answers},revision});sync326(d.attempt);dirty=false;message326('');render326()}\n catch(e){message326(e.message,true);if(b)b.disabled=false}\n finally{ending=false}\n}\nasync function timeout326(){\n if(ending||attempt?.status!=='in_progress')return;\n ending=true;clearTimeout(saveTimer);const b=document.getElementById('weSubmit');if(b)b.disabled=true;\n ROOT.querySelectorAll('[data-id]').forEach(el=>el.disabled=true);\n try{await waitSave326();const d=await api326('attempt');sync326(d.attempt);dirty=false;render326();if(attempt.status!=='in_progress')message326('制限時間が終了しました。保存済みの回答を提出しました。')}\n catch(e){message326('時間終了後の提出確認に失敗しました。再読み込みしてください。',true)}\n finally{ending=false}\n}\nfunction tick326(){\n const el=document.getElementById('weClock');if(!el||!attempt)return;\n const ms=Math.max(0,Number(attempt.deadline_at)-Date.now()-clockOffset),sec=Math.ceil(ms/1000);\n el.textContent=String(Math.floor(sec/60)).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');\n if(ms<=60000)el.style.color='#ffd1c8';\n if(ms<=0){clearInterval(timer);timeout326()}\n}\nasync function load326(){\n message326('');try{const d=await api326('attempt');sync326(d.attempt);dirty=false;render326()}catch(e){ROOT.innerHTML='<div class=\"wePanel\"><p class=\"weError\">'+escape326(e.message)+'</p><a href=\"/trainee\" class=\"btn small\">ポータルへ戻る</a></div>'}\n}\nwindow.addEventListener('beforeunload',e=>{if(attempt?.status==='in_progress'&&(dirty||busy)){e.preventDefault();e.returnValue=''}});\ndocument.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&attempt?.status==='in_progress'){if(dirty)save326();fetch('/api/trainee/written-exam/leave?reservation='+WID,{method:'POST',headers:{'content-type':'application/json'},body:'{}',keepalive:true}).catch(()=>{})}});\nload326();\n";
+const WRITTEN_EXAM_ADMIN_SCRIPT326="const WID=Number(new URLSearchParams(location.search).get('reservation')||0), ROOT=document.getElementById('weAdminRoot'), MSG=document.getElementById('weAdminMessage'), SETTINGS=document.getElementById('weSettings');\nconst escape326=s=>String(s??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\nconst api326=async(action,method='GET',data=null,reservation=WID)=>{\n const r=await fetch('/api/admin/written-exam/'+action+(reservation?'?reservation='+reservation:''),{method,cache:'no-store',headers:{'content-type':'application/json'},...(data!==null?{body:JSON.stringify(data)}:{})});\n const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'通信に失敗しました');return d;\n};\nconst label326=s=>({not_authorized:'未許可',authorized:'受験許可済み',in_progress:'受験中',submitted:'提出済み・採点待ち',graded:'採点済み',reserved:'予約確定',completed:'受講済み',retake:'再受講',absent:'欠席',cancelled:'取消'}[s]||s||'未許可');\nconst fmt326=ms=>ms?new Date(Number(ms)).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo',hour12:false}):'—';\nconst msg326=(text='',error=false)=>{MSG.textContent=text;MSG.className=text?(error?'weError':'weSuccess'):''};\nlet settings=null,review=null,changed=false;\nasync function loadList326(){\n ROOT.innerHTML='<div class=\"wePanel\">読み込み中…</div>';\n try{\n  const d=await api326('list','GET',null,0);\n  ROOT.innerHTML='<div class=\"wePanel\"><div class=\"weQuestionHead\"><h2>本採用筆記試験・受験管理</h2><button class=\"btn small\" id=\"weListReload\">更新</button></div><p class=\"weMuted\">問題：'+(d.enabled?'公開中':'未公開')+' ／ 確定予約と受験記録（最大150件）</p>'+\n  (d.rows.length?d.rows.map(x=>'<div class=\"weListItem\"><div class=\"weRow\"><strong>'+escape326(x.player_name)+'</strong><span class=\"weTag\">'+escape326(label326(x.written_status))+'</span></div><div class=\"weMuted\">'+escape326(x.title)+' ／ '+escape326(x.assigned_instructor||'担当未設定')+' ／ '+escape326(label326(x.status))+'</div>'+\n   (x.score!==null&&x.score!==undefined?'<div><strong>'+escape326(x.score)+'点</strong>（基準 '+escape326(x.pass_score)+'点）</div>':'')+'<a class=\"btn small\" href=\"/admin/written-exam?reservation='+Number(x.id)+'\" style=\"margin-top:7px\">詳細を確認</a></div>').join(''):'<p class=\"weMuted\">確定した本採用試験の予約はありません。</p>')+'</div>';\n  document.getElementById('weListReload').onclick=loadList326;\n }catch(e){ROOT.innerHTML='<p class=\"weError\">'+escape326(e.message)+'</p>'}\n}\nasync function loadReview326(){\n try{review=await api326('attempt');renderReview326()}catch(e){ROOT.innerHTML='<div class=\"wePanel\"><p class=\"weError\">'+escape326(e.message)+'</p><a href=\"/admin/written-exam\" class=\"btn small\">受験管理に戻る</a></div>'}\n}\nfunction renderReview326(){\n const x=review.reservation,a=review.attempt;\n let content='<div class=\"wePanel\"><div class=\"weQuestionHead\"><h2>'+escape326(x.player_name)+'｜'+escape326(x.title)+'</h2><span class=\"weTag\">'+escape326(label326(a.status))+'</span></div><p class=\"weMuted\">担当教官：'+escape326(x.assigned_instructor||'未設定')+'<br>予約状態：'+escape326(label326(x.status))+'</p>';\n if(a.status==='not_authorized'){\n  content+='<p class=\"weMuted\">問題：'+(review.published?'公開中（'+review.question_count+'問）':'未公開')+'</p><button class=\"btn primary weFull\" id=\"weAuthorize\" '+(review.published&&x.status==='reserved'?'':'disabled')+'>この研修生の受験を許可する</button><p class=\"weMuted\">受験許可時点の問題・配点・設定が固定されます。</p>';\n }else{\n  content+='<div class=\"weGrid\"><div><div class=\"weMuted\">問題数</div><strong>'+a.question_count+'問</strong></div><div><div class=\"weMuted\">制限時間・合格点</div><strong>'+a.minutes+'分／'+a.pass_score+'点</strong></div></div><p class=\"weMuted\">許可：'+escape326(fmt326(a.authorized_at))+' ／ '+escape326(a.authorized_by)+'<br>開始：'+escape326(fmt326(a.started_at))+'<br>提出：'+escape326(fmt326(a.submitted_at))+(a.submission_reason==='timeout'?'（時間終了）':'')+'<br>画面離脱記録：'+escape326(a.leave_count||0)+'回（最後：'+escape326(fmt326(a.last_left_at))+'）</p>';\n  if(a.status==='graded'){\n   content+='<div class=\"weScore\">'+escape326(a.score)+'点 / 100点</div><p class=\"'+(a.score>=a.pass_score?'weSuccess':'weError')+'\">筆記試験基準：'+(a.score>=a.pass_score?'到達':'未到達')+'</p><p class=\"weMuted\">採点：'+escape326(a.graded_by)+' ／ '+escape326(fmt326(a.graded_at))+'</p>';\n  }\n }\n content+='<div class=\"weRow\" style=\"margin-top:8px\"><button class=\"btn small\" id=\"weReviewReload\">更新</button><a class=\"btn small\" href=\"/admin/written-exam\">受験一覧へ</a><a class=\"btn small\" href=\"/admin\">予約管理へ</a></div></div>';\n if(['submitted','graded'].includes(a.status)){\n  content+='<div class=\"wePanel\"><h2>答案・採点</h2>'+a.questions.map((q,i)=>{\n   let inner='<section class=\"weQuestion\"><div class=\"weQuestionHead\"><strong>第'+(i+1)+'問</strong><span class=\"weTag\">配点 '+q.points+'</span></div><div class=\"wePrompt\">'+escape326(q.text)+'</div>';\n   const answer=a.answers[q.id];\n   if(q.type==='choice'){\n    inner+='<p class=\"weMuted\">研修生の回答：<strong>'+escape326(Number.isInteger(answer)?q.choices[answer]:'未回答')+'</strong><br>正解：<strong>'+escape326(q.choices[q.correct])+'</strong></p><div class=\"'+(a.grades[q.id]===q.points?'weSuccess':'weError')+'\">'+escape326(a.grades[q.id]??0)+' / '+q.points+'点（自動採点）</div>';\n   }else{\n    inner+='<p class=\"weMuted\">研修生の回答</p><div class=\"wePrompt\">'+escape326(answer||'未回答')+'</div>'+(q.rubric?'<div class=\"weMuted\">採点基準・模範解答</div><div class=\"wePrompt\">'+escape326(q.rubric)+'</div>':'')+\n      (a.status==='submitted'?'<label class=\"weField\">得点（0〜'+q.points+'）<input type=\"number\" min=\"0\" max=\"'+q.points+'\" step=\"1\" inputmode=\"numeric\" data-grade=\"'+q.id+'\" placeholder=\"得点を入力\"></label>':'<p><strong>'+escape326(a.grades[q.id]??0)+' / '+q.points+'点</strong></p>');\n   }\n   return inner+'</section>';\n  }).join('')+(a.status==='submitted'?'<button id=\"weGrade\" class=\"btn primary weFull\">採点を確定する</button>':'<p class=\"weMuted\">採点済みの得点は予約管理の本採用試験判定に反映されます。教官が最終的に合格・不合格を選択してください。</p><a class=\"btn primary weFull\" href=\"/admin\">本採用の最終判定へ</a>')+'</div>';\n }\n ROOT.innerHTML=content;\n document.getElementById('weReviewReload').onclick=loadReview326;\n const auth=document.getElementById('weAuthorize');if(auth)auth.onclick=async()=>{if(!confirm('受験を許可しますか？ 問題と合格条件は、この時点の設定で固定されます。'))return;auth.disabled=true;try{await api326('authorize','POST',{});msg326('受験を許可しました。');await loadReview326()}catch(e){msg326(e.message,true);auth.disabled=false}};\n const grade=document.getElementById('weGrade');if(grade)grade.onclick=async()=>{\n  const values={};for(const el of ROOT.querySelectorAll('[data-grade]')){const v=Number(el.value);if(!el.value.trim()||!Number.isInteger(v)||v<0||v>Number(el.max)){msg326('すべての記述問題の得点を配点内で入力してください。',true);el.focus();return}values[el.dataset.grade]=v}\n  if(!confirm('採点を確定しますか？ 確定した筆記得点は本採用の最終判定に反映されます。'))return;\n  grade.disabled=true;try{await api326('grade','POST',{grades:values,revision:a.revision});msg326('採点を確定しました。');await loadReview326()}catch(e){msg326(e.message,true);grade.disabled=false}\n };\n}\nfunction blankQuestion326(type='choice'){return type==='essay'?{type,text:'',points:5,rubric:''}:{type,text:'',points:5,choices:['',''],correct:0}}\nfunction renderSettings326(){\n if(!SETTINGS||!settings)return;\n const c=settings.config;\n SETTINGS.innerHTML='<details class=\"wePanel\" '+(WID?'':'open')+'><summary style=\"font-weight:800;color:#173d67;cursor:pointer\">試験設定・問題登録（管理者専用）</summary><div style=\"margin-top:12px\"><div class=\"weGrid\"><label class=\"weField\">制限時間（分）<input id=\"weMinutes\" type=\"number\" min=\"1\" max=\"180\" value=\"'+c.minutes+'\"></label><label class=\"weField\">合格点（100点満点）<input id=\"wePass\" type=\"number\" min=\"1\" max=\"100\" value=\"'+c.pass_score+'\"></label></div><label class=\"weCheck\"><input type=\"checkbox\" id=\"weShuffleQ\" '+(c.shuffle_questions?'checked':'')+'>出題順をランダムにする</label><label class=\"weCheck\"><input type=\"checkbox\" id=\"weShuffleC\" '+(c.shuffle_choices?'checked':'')+'>選択肢の順番をランダムにする</label><label class=\"weCheck\"><input type=\"checkbox\" id=\"wePublished\" '+(c.enabled?'checked':'')+'>筆記試験を公開・有効化する</label><p class=\"weMuted\">受験許可後の問題・制限時間・合格点は、変更の影響を受けません。配点合計に応じて100点満点へ換算します。</p><h2>問題登録 <span class=\"weTag\" id=\"weCount\">'+c.questions.length+'問</span></h2><div id=\"weQuestions\">'+c.questions.map((q,i)=>{\n  let inner='<section class=\"weQuestion\"><div class=\"weQuestionHead\"><strong>第'+(i+1)+'問</strong><button type=\"button\" class=\"btn small danger\" data-action=\"delete\" data-index=\"'+i+'\">削除</button></div><div class=\"weGrid\"><label class=\"weField\">出題形式<select data-index=\"'+i+'\" data-key=\"type\"><option value=\"choice\" '+(q.type==='choice'?'selected':'')+'>選択式</option><option value=\"essay\" '+(q.type==='essay'?'selected':'')+'>記述式</option></select></label><label class=\"weField\">配点<input type=\"number\" min=\"1\" max=\"100\" data-index=\"'+i+'\" data-key=\"points\" value=\"'+q.points+'\"></label></div><label class=\"weField\">問題文<textarea rows=\"3\" maxlength=\"1200\" data-index=\"'+i+'\" data-key=\"text\">'+escape326(q.text)+'</textarea></label>';\n  if(q.type==='choice'){\n   inner+=q.choices.map((v,j)=>'<div class=\"weRow\" style=\"align-items:flex-end\"><label class=\"weField\" style=\"flex:1;min-width:0\">選択肢 '+(j+1)+'<input maxlength=\"400\" data-index=\"'+i+'\" data-choice=\"'+j+'\" value=\"'+escape326(v)+'\"></label>'+(q.choices.length>2?'<button class=\"btn small danger\" type=\"button\" data-action=\"removeChoice\" data-index=\"'+i+'\" data-choice=\"'+j+'\" style=\"margin-bottom:10px\">削除</button>':'')+'</div>').join('');\n   if(q.choices.length<6)inner+='<button class=\"btn small\" type=\"button\" data-action=\"addChoice\" data-index=\"'+i+'\">＋ 選択肢を追加</button>';\n   inner+='<label class=\"weField\">正解<select data-index=\"'+i+'\" data-key=\"correct\">'+q.choices.map((_,j)=>'<option value=\"'+j+'\" '+(j===q.correct?'selected':'')+'>選択肢 '+(j+1)+'</option>').join('')+'</select></label>';\n  }else inner+='<label class=\"weField\">採点基準・模範解答（教官のみ）<textarea rows=\"4\" maxlength=\"1600\" data-index=\"'+i+'\" data-key=\"rubric\">'+escape326(q.rubric||'')+'</textarea></label>';\n  return inner+'</section>';\n }).join('')+'</div><div class=\"weRow\"><button class=\"btn small\" type=\"button\" id=\"weAddChoice\">＋ 選択式を追加</button><button class=\"btn small\" type=\"button\" id=\"weAddEssay\">＋ 記述式を追加</button></div><button id=\"weSaveSettings\" class=\"btn primary weFull\" style=\"margin-top:12px\">試験設定・問題を保存</button><p id=\"weSettingsStatus\" class=\"weMuted\">'+(changed?'未保存の変更があります。':settings.updated_at?'最終更新：'+escape326(fmt326(settings.updated_at))+' ／ '+escape326(settings.updated_by):'まだ問題は登録されていません。')+'</p></div></details>';\n const mark=()=>{changed=true;const e=document.getElementById('weSettingsStatus');if(e)e.textContent='未保存の変更があります。'};\n document.getElementById('weMinutes').oninput=e=>{c.minutes=Number(e.target.value);mark()};\n document.getElementById('wePass').oninput=e=>{c.pass_score=Number(e.target.value);mark()};\n document.getElementById('weShuffleQ').onchange=e=>{c.shuffle_questions=e.target.checked;mark()};\n document.getElementById('weShuffleC').onchange=e=>{c.shuffle_choices=e.target.checked;mark()};\n document.getElementById('wePublished').onchange=e=>{c.enabled=e.target.checked;mark()};\n SETTINGS.querySelectorAll('[data-index][data-key], [data-index][data-choice]:not(button)').forEach(el=>{\n  const q=c.questions[Number(el.dataset.index)];\n  el.addEventListener(el.tagName==='SELECT'?'change':'input',()=>{\n   if(el.dataset.choice!==undefined)q.choices[Number(el.dataset.choice)]=el.value;\n   else if(el.dataset.key==='type'){const t=el.value;const next=blankQuestion326(t);next.text=q.text;next.points=q.points;c.questions[Number(el.dataset.index)]=next;mark();renderSettings326();return}\n   else q[el.dataset.key]=['correct','points'].includes(el.dataset.key)?Number(el.value):el.value;\n   mark();\n  });\n });\n SETTINGS.querySelectorAll('button[data-action]').forEach(el=>el.onclick=()=>{\n  const i=Number(el.dataset.index),q=c.questions[i];\n  if(el.dataset.action==='delete'){if(!confirm('この問題を削除しますか？'))return;c.questions.splice(i,1)}\n  else if(el.dataset.action==='addChoice'&&q.choices.length<6)q.choices.push('');\n  else if(el.dataset.action==='removeChoice'&&q.choices.length>2){const j=Number(el.dataset.choice);q.choices.splice(j,1);q.correct=q.correct===j?0:q.correct>j?q.correct-1:q.correct;}\n  mark();renderSettings326();\n });\n const append=type=>{if(c.questions.length>=60){msg326('問題は最大60問です。',true);return}c.questions.push(blankQuestion326(type));mark();renderSettings326();SETTINGS.querySelector('#weQuestions section:last-child')?.scrollIntoView({block:'center',behavior:'smooth'})};\n document.getElementById('weAddChoice').onclick=()=>append('choice');\n document.getElementById('weAddEssay').onclick=()=>append('essay');\n document.getElementById('weSaveSettings').onclick=async()=>{\n  const b=document.getElementById('weSaveSettings');if(c.enabled&&!confirm('試験設定を保存し、問題を公開しますか？'))return;\n  b.disabled=true;try{settings=await api326('settings','PUT',{revision:settings.revision,config:c},0);changed=false;msg326('試験設定を保存しました。');renderSettings326();if(!WID)loadList326();else loadReview326()}catch(e){msg326(e.message,true);b.disabled=false}\n };\n}\nasync function loadSettings326(){\n if(!SETTINGS)return;\n try{settings=await api326('settings','GET',null,0);renderSettings326()}catch(e){SETTINGS.innerHTML='<p class=\"weError\">'+escape326(e.message)+'</p>'}\n}\nwindow.addEventListener('beforeunload',e=>{if(changed){e.preventDefault();e.returnValue=''}});\nloadSettings326();if(WID>0)loadReview326();else loadList326();\n";
+function writtenExamAdminBody326(owner){return "<style>.we326{max-width:760px;margin:auto;padding:12px 12px 36px}\n.we326 .weHeader{background:#102b46;color:#fff;padding:18px;border-radius:12px;margin:0 0 12px}\n.we326 .weHeader .weKicker{font-size:12px;color:#d4e3f3;font-weight:800}\n.we326 .weHeader h1{font-size:24px;margin:7px 0;color:#fff;line-height:1.35}\n.we326 .weHeader a{color:#fff;text-decoration:none;font-weight:800;font-size:13px}\n.we326 .wePanel{background:#fff;border:1px solid #cedbe8;padding:16px;border-radius:12px;margin:11px 0;color:#142c46}\n.we326 h2{font-size:19px;margin:0 0 12px;color:#173d67}\n.we326 h3{font-size:15px;margin:0 0 8px;color:#173d67}\n.we326 .weMuted{color:#526579;font-size:13px;line-height:1.6}\n.we326 .weError{background:#fff2f0;color:#a72d22;border:1px solid #f1c2bc;padding:10px;border-radius:8px;white-space:pre-wrap}\n.we326 .weSuccess{background:#edf7ee;color:#176e38;border:1px solid #bfe1c6;padding:10px;border-radius:8px}\n.we326 .weRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.we326 .weGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}\n.we326 .weField{display:block;margin:10px 0;font-size:13px;font-weight:800;color:#354d66}\n.we326 .weField input,.we326 .weField textarea,.we326 .weField select{display:block;width:100%;margin-top:5px;padding:10px;border:1px solid #c9d7e5;border-radius:8px;background:#fff;color:#132e4c;font-size:16px;min-height:42px;box-sizing:border-box}\n.we326 .weField textarea{resize:vertical;min-height:85px;white-space:pre-wrap}\n.we326 .weCheck{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer;margin:6px 0}\n.we326 .weCheck input,.we326 .weOption input{width:20px!important;height:20px!important;min-height:0!important;flex:none;margin:0;accent-color:#164f92}\n.we326 .weQuestion{padding:14px;border:1px solid #d6e2ec;border-radius:10px;margin:11px 0;background:#f8fbff;overflow-wrap:anywhere;min-width:0}\n.we326 .weOption{display:flex;gap:9px;align-items:flex-start;border:1px solid #d2deea;background:#fff;border-radius:9px;margin:7px 0;padding:11px;font-size:15px;line-height:1.55;color:#16344f;cursor:pointer;white-space:pre-wrap;overflow-wrap:anywhere}\n.we326 .weOption:has(input:checked){border-color:#164f92;background:#eaf3ff}\n.we326 .wePrompt{white-space:pre-wrap;font-size:16px;line-height:1.6;margin:10px 0;color:#142c46}\n.we326 .weTimer{position:sticky;top:0;z-index:10;background:#102b46;color:#fff;border-radius:10px;padding:12px 14px;display:flex;align-items:center;justify-content:space-between;box-shadow:0 4px 12px #142c4622;gap:10px;flex-wrap:wrap}\n.we326 .weClock{font-size:22px;font-weight:900;font-variant-numeric:tabular-nums}\n.we326 .weScore{font-size:32px;font-weight:900;color:#173d67;font-variant-numeric:tabular-nums}\n.we326 .weQuestionHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}\n.we326 .weTag{font-size:11px;border-radius:15px;background:#e8f0f9;color:#173d67;padding:4px 8px;font-weight:800}\n.we326 .weFull{width:100%;display:block;text-align:center}\n.we326 .weListItem{border:1px solid #d6e2ec;border-radius:9px;padding:12px;margin:7px 0}\n.we326 .weListItem strong{overflow-wrap:anywhere}\n.we326 [hidden]{display:none!important}\n@media(max-width:480px){.we326{padding:8px 8px 24px}.we326 .wePanel{padding:12px}.we326 .weQuestion{padding:11px}.we326 .weHeader h1{font-size:21px}.we326 .weGrid{grid-template-columns:1fr 1fr}}\n</style><main class=\"we326\"><div class=\"weHeader\"><div class=\"weKicker\">LOMITA POLICE</div><h1>本採用筆記試験 管理</h1><a href=\"/admin\">← 戻る</a></div><div id=\"weAdminMessage\" aria-live=\"polite\"></div>"+(owner?'<div id="weSettings"><div class="wePanel">設定を読み込み中…</div></div>':'')+"<div id=\"weAdminRoot\"><div class=\"wePanel\">読み込み中…</div></div></main>";}
+
 
 // Instructor-only course manuals.
 const COURSE_MANUALS_325 = [{number:1,title:'学科1｜警察の心得、青チャット',html:"<div class=\"courseManualContent325\">\n  <section><h4>画録について</h4><ul><li>画録時のマイクのオン・オフの切り替え方法を説明する。</li><li>画録は3日以上保存する。問題が発生した場合は7日ほど保存するとよい。</li></ul></section>\n  <section><h4>立ち振る舞い</h4><ul><li>警察官としてふさわしい発言・態度を心がける。</li><li>ギャングとの関係性に注意し、癒着や情報漏洩を行わない。</li></ul></section>\n  <section><h4>青チャット</h4><ul><li><code>/flobby</code> と機関から青チャットができる。</li></ul></section>\n  <section><h4>地下で出す警察車両について</h4><ul><li>どの車両がジョブ車に該当するかを説明する。</li><li>使用する場面：市内巡回、指名手配ジョブ、要請があった際など。</li><li>車両は10分で消える。歩行者ゾーンでは消えないため、ゲーム内で海に廃棄する。</li></ul><div class=\"courseManualImportant325\"><strong>私用車で外に出る場合、警察業務は一切できません。</strong><p>「俺、違反あるで？」などと言われても、自首を促してください。</p></div></section>\n  <section><h4>追跡装置とはいつ使う？</h4><ul><li>使用する状況と、使用してはいけない状況を説明する。</li></ul></section>\n</div>"},{number:2,title:"学科2｜荒らしと違反者の違い",html:"<div class=\"courseManualContent325\">\n  <section><h4>荒らしとは</h4><ul><li>プロジェクトルールに反する行為を、<strong>常習的かつ継続的に行う人。</strong></li></ul></section>\n  <section><h4>違反者とは</h4><ul><li>プロジェクトルールの範疇でゲーム内違反を犯す人。</li><li>プロジェクトルールに反していても、警察官の警告で行為をやめる場合は、<strong>違反者と捉えてよい。</strong></li></ul></section>\n  <section><h4>マクロの登録</h4><ul><li>マクロを1つずつ提示し、研修生に登録させてください。</li></ul></section>\n</div>"},{number:3,title:"学科3｜基本操作の手順",html:"<div class=\"courseManualContent325\">\n  <section><h4>刑務所の管理</h4><p>牢屋に投獄する際に使用する。</p><ol><li>プレイヤー欄に表示された名前をタップする。</li><li>一番下までスクロールして、<strong>「すべての違反」の各ページをスクショ</strong>する。</li><li>ページを閉じ、一番上の投獄ボタンを押して投獄する。</li><li><strong>投獄ログのスクショ</strong>も必要であることを伝える。</li></ol></section>\n  <section><h4>違反の記録</h4><ol><li>表示されたプレイヤー名を選択する。</li><li><strong>「付与する違反」</strong>を選択する。</li><li>上の欄に該当違反の略称（3.1、3.2など）を記入する。</li><li>下の欄に違反の名称を記入する。</li></ol></section>\n  <section><h4>手錠</h4><ul><li>研修生に実践させてください。</li></ul></section>\n  <section><h4>追跡装置</h4><ul><li>学科1で説明した使用条件を復習し、使い方を説明する。</li><li>4つのポケットに入れて、相手にスライドしても付けられることを伝える。</li><li>警察訓練生の場合は一覧に名前が出ないため、スライドして付ける方法を教える。</li><li>付けられる距離は<strong>48〜49m</strong>まで。</li></ul></section>\n  <section><h4>書類の提示を要求</h4><p>使用する状況を説明する。</p><ol><li>職務質問</li><li>銃器の所持を確認した際</li><li>手錠をして、スクショを撮る際（※）</li></ol><h4 style=\"margin-top:12px\">追跡が自動で付くタイミング</h4><ul><li>書類の提示を拒否した場合。</li><li>提示してもらった際、相手に違反がある場合。</li><li>書類の提示を要求したが、相手が離れた場合（<strong>3.6の違反は付かない</strong>）。</li></ul><p>※ 書類を見られなかった場合は、ゲーム内で手錠をすると強制的に見られることを伝える。</p></section>\n  <section><h4>最後に：必要なスクショのおさらい</h4><div class=\"courseManualImportant325\"><strong>必要なスクショは以下の3種類。</strong><ul><li>IDカードのスクショ</li><li>すべての違反のスクショ</li><li>投獄ログのスクショ</li></ul></div></section>\n</div>"},{number:4,title:"学科4｜軽犯罪について",html:"<div class=\"courseManualContent325\">\n  <section><div class=\"courseManualImportant325\"><strong>軽犯罪：1つの違反につき5分</strong><p>3.4.1 スピード違反は罰金であり、検挙の対象外。</p></div></section>\n  <section><h4>3.1 逮捕の抵抗</h4><p>指示に従わない人の<strong class=\"courseManualEmphasis325\">現行犯</strong>。</p><h4 style=\"margin-top:12px\">3.2 合法的命令の不服従</h4><p>指示に従わない人の<strong class=\"courseManualEmphasis325\">現行犯</strong>。</p><div class=\"courseManualImportant325\"><strong>3.1・3.2共通：指示に従った場合は自首を促す。ごねた場合は違反を付与する。</strong></div></section>\n  <section><h4>3.3 逮捕抵抗行為の幇助</h4><ul><li>違反者を逮捕しようとした際、逃走の手助けをした人に付与する違反。</li><li>アドレナリン、蘇生（医師団）を行っている人には、ゲーム内でテーザーを使用して止め、蘇生しないよう伝える。</li><li>それでも蘇生した場合は逮捕する。</li></ul></section>\n  <section><h4>3.4 交通ルール違反</h4><p>逆走、電柱を倒す行為に付与する違反。</p></section>\n  <section><h4>3.4.1 スピード違反</h4><ul><li>スピードカメラドローンによって自動記録される。</li><li>処罰は<strong>罰金</strong>。</li><li><strong>検挙の対象外</strong>であることを伝える。</li></ul></section>\n  <section><h4>3.5 民間人への暴行</h4><ul><li>市民同士の殴り合い、または一方的な暴行に対し、武力を行使している側に付与する違反。</li><li><strong class=\"courseManualEmphasis325\">機関を殴っている場合は1.12が付く。</strong></li></ul></section>\n  <section><h4>3.6 書類の提示拒否</h4><ul><li>カード類の提出を拒否した人に付与する違反。</li><li>武器の所持を確認し、銃器携帯許可証の不所持が発覚した場合は3.6を使用する。</li><li>抵抗した場合は現行犯とし、3.1と3.2を一緒に付与する。</li></ul><div class=\"courseManualImportant325\"><strong>3.6の自動付与について</strong><ul><li>提示を拒否した場合は自動で3.6が付与される。</li><li>ただし、<strong>走って逃走した場合は自動付与されないため、書類の提示拒否として3.6を手動で付与する。</strong></li></ul></div></section>\n</div>"},{number:5,title:"学科5｜社会違反について",html:"<div class=\"courseManualContent325\">\n  <section><div class=\"courseManualImportant325\"><strong>社会違反：1個の違反につき10分</strong></div></section>\n  <section><h4>2.1 政府所有物への損壊</h4><ul><li>救急車、パトカーなどの機関車両にダメージを与える行為。</li><li>ゲーム内で銃で撃つ、パトカーに車両をぶつける行為も含まれることを伝える。</li></ul><div class=\"courseManualImportant325\"><strong>スピードカメラドローンへの攻撃は自動付与されるため、自分で違反を付与しないように教える。</strong></div></section>\n  <section><h4>2.2 私有財産の損壊</h4><ul><li>私用車が傷つけられた際に付与する違反。</li><li>2.1と同様、ゲーム内で銃で撃つ、車両をぶつける行為なども含まれることを伝える。</li></ul></section>\n  <section><h4>2.3 警察または救急車に対する虚偽の緊急呼び出し</h4><ul><li>ダウン通知などで現場へ向かったが、現場に何もなかった場合に付与する違反。</li><li><strong>警察官への虚偽発言</strong>でも付与できることを伝える。</li><li>無理に付与せず、状況を確認して判断する。</li></ul></section>\n  <section><h4>2.4 公序良俗に反する行為</h4><p><strong>VC乱用、公共の場での不適切な行動・発言</strong>をしている人に付与する違反。</p></section>\n  <section><h4>2.5 殺害脅迫</h4><p>ゲーム内で殺害または脅迫行為をしている人に付与する違反。</p></section>\n  <section><h4>2.6 職務中の州職員に対する侮辱</h4><ul><li>警察、医療または軍が侮辱された際に付与する違反。</li></ul><div class=\"courseManualImportant325\"><strong>1単語につき1つの違反が付く。</strong><p>例：「バカ！」「あほ！」の場合は2つ付く。</p><p><strong>暴言と侮辱を間違わずに処罰すること</strong>をしっかり伝える。</p></div></section>\n  <section><h4>2.7 恐喝・ゆすり</h4><p>「金よこせよ」などの恐喝・ゆすり行為に対して付与してよい。</p></section>\n</div>"},{number:6,title:"学科6｜重犯罪について",html:"<div class=\"courseManualContent325\">\n  <section><div class=\"courseManualImportant325\"><strong>重犯罪：1個の違反につき20分</strong></div></section>\n  <section><h4>1.1 州施設の占領</h4><p>軍凸に付与する違反。上官からの指示に従って付与すること。</p></section>\n  <section><h4>1.2 武力による州政府転覆</h4><p>アドミン対応が多い。軍凸者に付与する場合がある。</p></section>\n  <section><h4>1.3 誘拐及び人質の拘束</h4><p>ゲーム内で誘拐した人に付与する違反。</p></section>\n  <section><h4>1.4 過失運転致死</h4><p>轢かれた人がダウン（死亡）した際に付与する違反。</p></section>\n  <section><h4>1.5 私有財産の窃盗及び窃盗未遂</h4><p>他のプレイヤーの車を奪って逃走した際に付与する違反。</p><div class=\"courseManualImportant325\"><strong>⚠️ 車両強盗のイベント、ギャングジョブの場合は自動付与される。</strong><p>付与されていない場合もあるため、<strong>IDカードを確認</strong>し、1.5の違反が付いているか確認すること。</p></div></section>\n  <section><h4>1.5.1 銀行強盗または銀行強盗未遂</h4><ul><li>ATMハックのイベントで使用する。基本は自動付与。</li><li>未遂の場合は付いていないことがある。</li></ul><div class=\"courseManualImportant325\"><strong>1.5.1がすでに付与されているか必ず確認し、付いていない場合に付与すること。</strong></div></section>\n  <section><h4>1.6 職務中の州職員に対する窃盗</h4><p>パトカーなどを奪った研修生に付与する。基本は<strong>警察機関訓練生</strong>にのみ付与する。</p></section>\n  <section><h4>1.7 制限区域への不法侵入</h4><ul><li>グリーンゾーン内での違反者に付与する。</li><li>グリーンゾーン内の違反は<strong>1.7・3.1・3.2</strong>。</li><li>3.1と3.2の次に多い違反であることを伝える。</li></ul></section>\n  <section><h4>1.8 車両と歩行者の衝突事故</h4><ul><li>故意にVDMをしている人に付与する。</li><li><strong>警告を出した後も続ける場合</strong>も付与する。</li></ul></section>\n  <section><h4>1.9 公共の場での発砲</h4><p>警告を出した後も発砲を続ける人に付与する違反。</p><div class=\"courseManualImportant325\"><strong>ゲーム内で撃たれてマクロを出す暇がない場合は、相手を倒してから付与する。</strong></div></section>\n  <section><h4>1.10 職務中の州職員に対する贈賄または贈賄未遂</h4><ul><li>警察官に対して送金した人に付与する。送金した時点で付与してよい。</li><li>「送るね」と発言した人にも付与してよい。</li><li>送金された場合は、その場で返金する。</li><li>返金できなかった場合は金額をスクショして上官に報告する。</li></ul><div class=\"courseManualImportant325\"><strong>仲が良い人であっても、必ず一度断りを入れることを伝える。</strong></div></section>\n  <section><h4>1.11 殺人</h4><p><strong>自動付与。</strong>教官・警察官が自身で付与することはない。</p></section>\n  <section><h4>1.12 職務中の州職員に対する暴行</h4><ul><li>一般の人が州職員を殴るなどの行為をしている場合に付与する。</li><li>医療・軍は殴られても違反が自動付与されないため、手動で付与する。</li></ul><div class=\"courseManualImportant325\"><strong>手動付与が必要な場合</strong><ul><li>レッドゾーンでは警察官に対しても違反が自動付与されないため、自分で付与する。</li><li>警察官がグリーンゾーンにいて、相手がニュートラルゾーンから撃ってきた場合も自動付与されないため、自分で付与する。</li></ul></div></section>\n  <section><h4>最後に：ゾーンの違い</h4><ul><li><strong>グリーンゾーン：</strong>保護エリア。すべてのプレイヤーが安全を保てる場所。</li><li><strong>ニュートラルゾーン：</strong>公共の場。犯罪は可能だが、違反が付与されるエリア。</li><li><strong>レッドゾーン：</strong>犯罪可能エリア。違反をしても自動付与されないエリア。</li></ul><div class=\"courseManualImportant325\"><strong>職務中の州職員に対する違反は、レッドゾーンでも付与できることを伝える。</strong></div></section>\n  <section><h4>自動付与される違反</h4><ul><li><strong>3.4.1</strong> スピード違反</li><li><strong>3.6</strong> 書類提示拒否 <strong class=\"courseManualEmphasis325\">⚠️</strong></li><li><strong>2.1</strong> スピードカメラドローンに対する攻撃 <strong class=\"courseManualEmphasis325\">⚠️</strong></li><li><strong>1.5</strong> 私有財産の窃盗及び窃盗未遂 <strong class=\"courseManualEmphasis325\">⚠️</strong></li><li><strong>1.5.1</strong> 銀行強盗 <strong class=\"courseManualEmphasis325\">⚠️</strong></li><li><strong>1.11</strong> 殺人</li><li><strong>1.12</strong> 州職員（警察に対する場合）への暴行 <strong class=\"courseManualEmphasis325\">⚠️</strong></li></ul><div class=\"courseManualImportant325\"><strong>⚠️は警察官自身で付与する場合もある。</strong><p>手動付与が必要な条件は、各違反の説明を確認すること。</p></div></section>\n</div>"}];
@@ -4724,6 +5026,7 @@ async function load(){
      '<div class="card profileCard">'+
        '<div class="title">'+esc(current.title||'研修')+'</div>'+
        (reserved?'<div class="portalReservation"><b>予約確定</b><div>'+esc([latest.confirmed_date,latest.confirmed_time].filter(Boolean).join(' '))+'</div><div>担当教官：'+esc(latest.assigned_instructor||'未設定')+'</div></div>':'')+
+       (reserved&&(profileData.written_exam_enabled||latest.written_status)&&String(current.title||'').includes('本採用')&&String(current.title||'').includes('試験')?'<a class="btn primary" style="display:block;text-align:center;margin:10px 0;width:100%" href="/trainee/written-exam?reservation='+Number(latest.id)+'">本採用筆記試験を開く</a>':'')+
        '<div class="between" style="margin-top:10px">'+
          '<span class="sub">'+message+'</span>'+
          '<button class="btn primary bookingBtn" data-id="'+Number(current.training_id||0)+'" data-title="'+encodeURIComponent(current.title||'研修')+'" '+(disabled?'disabled':'')+'>'+buttonText+'</button>'+
@@ -5222,7 +5525,7 @@ async function loadMyPage(){
  loadProgress();
  loadPendingSurveys();
  const h=document.getElementById('myHistory');
- h.innerHTML=d.history.length?d.history.map(x=>'<div class="card">'+(x.status==='completed'?'<div class="completedHistory"><div class="completedHistoryMain">':'')+'<div class="between"><div><span class="pill '+esc(x.status)+'">'+esc(statusLabels[x.status]||x.status)+'</span><div class="title" style="margin-top:7px">'+esc(x.title)+'</div></div>'+(x.status==='pending'||x.status==='reserved'?'<button class="btn danger small traineeCancelBtn" data-id="'+x.id+'">申請キャンセル</button>':'')+'</div>'+(x.preferred_date||x.preferred_time?'<div class="sub" style="margin-top:7px">第1希望：'+esc([x.preferred_date||'',x.preferred_time||''].filter(Boolean).join(' '))+'</div>':'')+
+ h.innerHTML=d.history.length?d.history.map(x=>'<div class="card">'+(x.status==='completed'?'<div class="completedHistory"><div class="completedHistoryMain">':'')+'<div class="between"><div><span class="pill '+esc(x.status)+'">'+esc(statusLabels[x.status]||x.status)+'</span><div class="title" style="margin-top:7px">'+esc(x.title)+'</div></div>'+(x.status==='pending'||x.status==='reserved'?'<button class="btn danger small traineeCancelBtn" data-id="'+x.id+'">申請キャンセル</button>':'')+'</div>'+(x.written_status&&['reserved','completed','retake'].includes(x.status)?'<a class="btn small" style="display:block;text-align:center;margin-top:8px" href="/trainee/written-exam?reservation='+Number(x.id)+'">筆記試験・結果</a>':'')+(x.preferred_date||x.preferred_time?'<div class="sub" style="margin-top:7px">第1希望：'+esc([x.preferred_date||'',x.preferred_time||''].filter(Boolean).join(' '))+'</div>':'')+
 (x.preferred_date2||x.preferred_time2?'<div class="sub"><b>第2希望：</b>'+esc([x.preferred_date2||'',x.preferred_time2||''].filter(Boolean).join(' '))+'</div>':'')+
 (x.preferred_date3||x.preferred_time3?'<div class="sub"><b>第3希望：</b>'+esc([x.preferred_date3||'',x.preferred_time3||''].filter(Boolean).join(' '))+'</div>':'')+(x.confirmed_date||x.confirmed_time?'<div style="margin-top:7px;font-weight:900">✅ 確定日時：'+esc([x.confirmed_date||'',x.confirmed_time||''].filter(Boolean).join(' '))+'</div>':'')+(x.assigned_instructor?'<div class="sub" style="margin-top:7px">担当教官：'+esc(x.assigned_instructor)+'</div>':'')+(x.note?'<div class="sub">備考：'+esc(x.note)+'</div>':'')+(x.status==='completed'?'</div></div>':'')+'</div>').join(''):'<div class="empty">まだ申請・受講履歴はありません。</div>';
  document.querySelectorAll('.traineeCancelBtn').forEach(b=>b.addEventListener('click',()=>cancelMyReservation(Number(b.dataset.id))));
@@ -5380,7 +5683,7 @@ const ADMIN_BODY = `
  <div class="gov-footer">LOMITA POLICE · 管理者専用</div>
 </div>
 <div id="adminView" style="display:none"><div class="wrap">
- <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/video-manual">動画マニュアル</a><a class="btn small ownerOnly" href="/admin/video-manual">動画管理</a><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small ownerOnly" style="display:none" href="/teacher/owner-register">教官として登録</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
+ <div class="header"><div class="between"><div><span class="badge">LOMITA POLICE</span><div class="brand">研修管理本部</div><div class="sub">研修・参加申請・受講状況を一括管理</div><div class="sub" style="margin-top:6px;opacity:.78">Version ${APP_VERSION}</div><div id="adminRoleLabel" class="sub" style="margin-top:4px"></div></div><div class="row"><a class="btn small" href="/video-manual">動画マニュアル</a><a class="btn small ownerOnly" href="/admin/video-manual">動画管理</a><a class="btn small" href="/admin/written-exam">本採用筆記試験</a><a class="btn small" href="/teacher/profile">名前変更</a><a class="btn small ownerOnly" style="display:none" href="/teacher/owner-register">教官として登録</a><a class="btn small" href="/passkey/admin">パスキー</a><button class="btn small" onclick="logout()">ログアウト</button><button id="siteManageButton" class="btn small ownerOnly" style="display:none" onclick="openManageMenu()">サイト管理</button> </div></div></div>
  <div id="msg"></div>
  <details class="card ownerOnly" id="adminAccountsPanel" style="margin:12px 0 16px;padding:15px;display:none">
   <summary style="font-weight:900;cursor:pointer;font-size:16px">🔐 教官アカウント管理</summary>
@@ -6902,7 +7205,8 @@ const isFinalExam=isFinalEmploymentExamName(x.title);
    const isPatrolPracticalExam=isPatrolPracticalExamName(x.title);
    const isJudgementExam=isFinalExam||isViolationTest;
    const examResult=String(x.exam_result||'');
-   const examScore=(x.exam_score===null||x.exam_score===undefined)?'':String(x.exam_score);
+   const writtenGraded=isFinalExam&&x.written_status==='graded'&&x.written_score!==null&&x.written_score!==undefined;
+   const examScore=writtenGraded?String(x.written_score):((x.exam_score===null||x.exam_score===undefined)?'':String(x.exam_score));
    const examBox=isJudgementExam
      ?'<div class="finalExamBox">'+
         '<div class="finalExamTitle">'+(isFinalExam?'本採用試験 判定':'違反テスト 判定')+'</div>'+
@@ -6912,7 +7216,7 @@ const isFinalExam=isFinalEmploymentExamName(x.title);
           '<button type="button" class="finalExamBtn pass '+(examResult==='pass'?'active':'')+'" data-exam-id="'+x.id+'" data-exam-result="pass">合格</button>'+
           '<button type="button" class="finalExamBtn fail '+(examResult==='fail'?'active':'')+'" data-exam-id="'+x.id+'" data-exam-result="fail">不合格</button>'+
         '</div>'+
-        (isFinalExam?'<div class="field finalExamScore"><label>得点（任意・100点満点）</label><input id="examScore_'+x.id+'" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="例：85" value="'+esc(examScore)+'"></div>':'')+
+        (isFinalExam?'<div class="field finalExamScore"><label>'+(writtenGraded?'筆記試験得点（採点結果）':'得点（任意・100点満点）')+'</label><input id="examScore_'+x.id+'" type="number" inputmode="numeric" min="0" max="100" step="1" placeholder="例：85" value="'+esc(examScore)+'" '+(writtenGraded?'readonly':'')+'></div>':'')+
        '</div>'
      :'';
 
@@ -6938,6 +7242,7 @@ const isFinalExam=isFinalEmploymentExamName(x.title);
        :'')+
      '<div class="field"><label>状態</label>'+renderReservationStatusButtons(x.id,x.status,x.title)+'</div>'+
      '<div class="field"><label>担当教官</label><select id="reservationInstructor_'+x.id+'">'+instructorOptions+'</select></div>'+
+     (isFinalExam?'<a class="btn primary" style="display:block;text-align:center;width:100%;margin:8px 0" href="/admin/written-exam?reservation='+Number(x.id)+'">筆記試験・受験許可・採点'+(x.written_status==='graded'?'（'+esc(String(x.written_score))+'点）':x.written_status==='submitted'?'（採点待ち）':x.written_status==='in_progress'?'（受験中）':x.written_status==='authorized'?'（許可済み）':'')+'</a>':'')+
      examBox+
      '<details class="card"><summary>研修終了時の引き継ぎ（任意）</summary>'+handoffForm320(x.id)+'</details>'+
      (overdue && futureAlternatives.length
@@ -8595,6 +8900,7 @@ async function loadReservations(){
    (confirmed?'<div class="sub" style="margin-top:6px;font-weight:900">✅ 確定日時：'+esc(confirmed)+'</div>':'')+
    (x.note?'<div class="sub" style="margin-top:6px">備考：'+esc(x.note)+'</div>':'')+
    instructorCourseManual325(activeTrainingTitle325)+
+   (isFinalEmploymentExamName(activeTrainingTitle325)?'<a class="btn primary" style="display:block;text-align:center;margin:8px 0" href="/admin/written-exam?reservation='+Number(x.id)+'">本採用筆記試験・受験管理</a>':'')+
    (x.status==='pending'?'<div class="field" style="margin:10px 0"><label>承認する日時</label><select id="reservationPreference_'+x.id+'"><option value="">希望日時を選択</option>'+choices+'</select></div>':'')+
    '<div class="field" style="margin:10px 0"><label>担当教官</label><select id="reservationInstructor_'+x.id+'"><option value="">担当教官を選択</option>'+instructorRows.map(i=>'<option value="'+esc(i.name)+'" '+(x.assigned_instructor===i.name?'selected':'')+'>'+esc(i.name)+'</option>').join('')+'</select></div><div class="statusButtons">'+
    (x.status==='pending'?'<button class="btn primary small statusBtn" data-id="'+x.id+'" data-status="reserved">日時を選んで承認</button>':'')+
@@ -9002,6 +9308,7 @@ async function handle(request, env, ctx) {
  const getAdminRole=async()=>{const account=await getAdminAccount();return account?.role||null};
  const isAdmin=async()=>Boolean(await getAdminRole());
  const isOwnerAdmin=async()=>await getAdminRole()==="owner";
+ if(path==="/admin/written-exam"||path==="/trainee/written-exam"||path.startsWith("/api/admin/written-exam/")||path.startsWith("/api/trainee/written-exam/"))return await writtenExamRoute326(request,env,path,method,getAdminAccount);
  if(/^\/(?:api\/)?(?:admin\/)?video-manual(?:\/|$)/.test(path)){try{return await videoManual(request,env,path,method,await isOwnerAdmin(),await isAdmin());}catch(e){console.error('video manual',String(e));return json({error:'動画マニュアルの処理に失敗しました'},500);}}
  if(path==="/api/maintenance" && method==="GET"){
    return json(await getMaintenanceState(env));
@@ -9322,6 +9629,7 @@ async function handle(request, env, ctx) {
  }
 
  if(path==="/api/trainee/profile" && method==="GET"){
+   await ensureWrittenExam326(env);
    await ensureReservationInstructor(env);
    await ensureReservationPreferredSchedule(env);
    let profile=await getTraineeSession(request,env);
@@ -9331,11 +9639,11 @@ async function handle(request, env, ctx) {
    profile=await getTraineeSession(request,env);
 
    const key=String(profile.discord_id||profile.login_name||profile.player_name||"").trim();
-   const q=await env.DB.prepare("SELECT r.id,r.training_id,r.player_name,r.discord_id,r.affiliation,r.note,r.status,r.assigned_instructor,r.preferred_date,r.preferred_time,r.preferred_date2,r.preferred_time2,r.preferred_date3,r.preferred_time3,r.confirmed_date,r.confirmed_time,r.confirmed_preference,r.created_at,t.title FROM reservations r JOIN trainings t ON t.id=r.training_id WHERE lower(trim(COALESCE(r.discord_id,'')))=lower(trim(?)) ORDER BY r.id DESC").bind(key).all();
+   const q=await env.DB.prepare("SELECT r.id,r.training_id,r.player_name,r.discord_id,r.affiliation,r.note,r.status,r.assigned_instructor,r.preferred_date,r.preferred_time,r.preferred_date2,r.preferred_time2,r.preferred_date3,r.preferred_time3,r.confirmed_date,r.confirmed_time,r.confirmed_preference,r.created_at,t.title,w.status AS written_status FROM reservations r JOIN trainings t ON t.id=r.training_id LEFT JOIN written_exam_attempts326 w ON w.reservation_id=r.id WHERE lower(trim(COALESCE(r.discord_id,'')))=lower(trim(?)) ORDER BY r.id DESC").bind(key).all();
    const results=Array.isArray(q?.results)?q.results:[];
    const stats={pending:0,reserved:0,completed:0,retake:0,absent:0,cancelled:0};
    for(const x of results)if(stats[x.status]!==undefined)stats[x.status]++;
-   return json({profile,stats,history:results});
+   return json({profile,stats,history:results,written_exam_enabled:(await writtenExamSettings326(env)).config.enabled===true});
  }
  if(path==="/api/reservations" && method==="POST"){
    const surveyGateTrainee=await getTraineeSession(request,env);
@@ -10598,6 +10906,7 @@ async function handle(request, env, ctx) {
 
  if(path==="/api/admin/reservation-control" && method==="GET"){
    if(!(await isAdmin()))return json({error:"unauthorized"},401);
+   await ensureWrittenExam326(env);
    // 画面を開いた時点で期限超過を即時反映
    await runExpiredPendingReservations(env);
    await ensureReservationInstructor(env);
@@ -10624,6 +10933,7 @@ async function handle(request, env, ctx) {
        r.confirmed_preference,
        COALESCE(r.exam_result,'') AS exam_result,
        r.exam_score,
+       w.status AS written_status,w.score AS written_score,w.pass_score AS written_pass_score,
        COALESCE(r.training_started_at,'') AS training_started_at,
        CASE WHEN trim(COALESCE(r.training_started_at,''))<>'' THEN 1 ELSE 0 END AS training_started,
        r.created_at,
@@ -10634,6 +10944,7 @@ async function handle(request, env, ctx) {
        COALESCE(t.min_instructor_rank,'教官') AS min_instructor_rank
      FROM reservations r
      JOIN trainings t ON t.id=r.training_id
+     LEFT JOIN written_exam_attempts326 w ON w.reservation_id=r.id
      WHERE r.status IN ('pending','reserved','completed','retake','absent','expired')
      ORDER BY
        CASE r.status WHEN 'pending' THEN 0 WHEN 'reserved' THEN 1 WHEN 'retake' THEN 2 WHEN 'completed' THEN 3 WHEN 'absent' THEN 4 ELSE 5 END,
@@ -11456,7 +11767,8 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
 
  m=path.match(/^\/api\/admin\/reservations\/(\d+)$/);
  if(m && method==="DELETE"){
-   await env.DB.prepare("DELETE FROM reservations WHERE id=?").bind(Number(m[1])).run();
+   await ensureWrittenExam326(env);
+   await env.DB.batch([env.DB.prepare("DELETE FROM written_exam_attempts326 WHERE reservation_id=?").bind(Number(m[1])),env.DB.prepare("DELETE FROM reservations WHERE id=?").bind(Number(m[1]))]);
    return json({ok:true});
  }
  if(m && method==="PATCH"){
@@ -11528,7 +11840,23 @@ if(path==="/api/admin/instructor-ranking" && method==="GET"){
    const rawExamResult=String(b.exam_result||"").trim();
    let examResult=rawExamResult;
    const examScoreRaw=b.exam_score;
-   const examScore=(examScoreRaw===null || examScoreRaw===undefined || examScoreRaw==="")?null:Number(examScoreRaw);
+   let examScore=(examScoreRaw===null || examScoreRaw===undefined || examScoreRaw==="")?null:Number(examScoreRaw);
+
+   if(finalExam&&["completed","retake"].includes(b.status)){
+     await ensureWrittenExam326(env);
+     const examAttempt=await writtenExamExpire326(env,await writtenExamAttempt326(env,reservationId));
+     const examSettings=await writtenExamSettings326(env);
+     const onlineRequired=!!examAttempt||(examSettings.config.enabled&&String(before.status)!=="completed");
+     if(onlineRequired){
+       const actor=await getAdminAccount();
+       if(!(await writtenExamCanManage326(env,actor,before)))return json({error:"本採用筆記試験の担当教官または管理者のみ判定できます"},403);
+       if(b.status==="completed"&&(!examAttempt||examAttempt.status!=="graded"))return json({error:"本採用筆記試験の採点を確定してから合格処理してください"},409);
+       if(examAttempt?.status==="graded"){
+         examScore=Number(examAttempt.score);
+         if(b.status==="completed"&&examScore<Number(examAttempt.pass_score))return json({error:"筆記試験が合格点に達していません"},409);
+       }
+     }
+   }
 
    if(patrolPracticalExam){
      if(b.status==="completed") examResult="pass";
@@ -12381,7 +12709,8 @@ async function scheduled(event,env,ctx){
       if(cron!=="*/5 * * * *"&&env.BACKUPS)try{await backup318(env)}catch(e){console.error('backup failed',String(e))}
       return;
     }
-    // 5分ごと：担当教官向けの研修開始リマインドだけ確認
+    try{await runWrittenExamTimeouts326(env)}catch(e){console.error("written exam expiration failed",String(e))}
+    // 5分ごと：担当教官向けの研修開始リマインドを確認
     if(cron==="*/5 * * * *"){
       await runInstructorChannelReminders(env);
       return;
