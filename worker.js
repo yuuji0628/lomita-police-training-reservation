@@ -39,13 +39,13 @@ async function pkAPI(request,env,kind,action){
 function pkPage(kind){const home='/admin';return new Response(`<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>パスキー認証</title><style>body{font:16px system-ui;padding:24px;max-width:480px;margin:auto}button,a{display:block;margin:16px 0;padding:12px}button{width:100%}</style><h2>LOMITA POLICE パスキー</h2><p>初回はDiscord認証後に登録してください。Face IDなど端末の本人確認を使用します。</p><button onclick="run(false)">パスキーでログイン</button><button onclick="run(true)">パスキーを登録</button><a href="${kind==='admin'?'/admin':'/instructor'}/discord/login">Discordでログイン・再登録</a><a href="${home}">戻る</a><a href="/passkey/${kind==='admin'?'instructor':'admin'}">別の登録済みパスキーを使用</a><p id="msg" role="status"></p><script>
 const base='/api/passkey/${kind}/',home='${home}';const dec=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));const enc=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');async function post(p,b){const r=await fetch(base+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(b)});const d=await r.json();if(!r.ok)throw Error(d.error);return d}async function run(reg){const msg=document.getElementById('msg');try{if(!window.PublicKeyCredential)throw Error('このブラウザはパスキー非対応です');const p=reg?'register':'login',o=await post(p+'-options',{});o.challenge=dec(o.challenge);if(reg)o.user.id=dec(o.user.id);const c=await navigator.credentials[reg?'create':'get']({publicKey:o}),r=c.response;const b={id:enc(c.rawId),clientDataJSON:enc(r.clientDataJSON),authenticatorData:enc(reg?r.getAuthenticatorData():r.authenticatorData)};if(reg){b.publicKey=enc(r.getPublicKey());b.algorithm=r.getPublicKeyAlgorithm()}else b.signature=enc(r.signature);await post(p+'-finish',b);location.href=home}catch(e){msg.textContent=e.message}}</script></html>`,{headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'}})}
 
-const APP_VERSION="3.28.0";
+const APP_VERSION="3.28.1";
 // Discord administrator and instructor sessions: fixed 90-day lifetime.
 const DISCORD_SESSION_SECONDS = 90 * 24 * 60 * 60;
 const DISCORD_SESSION_MS = DISCORD_SESSION_SECONDS * 1000;
 
 
-const APP_CHANGELOG=["学科テストのオンライン受験機能を追加","中間試験フォームの問題を登録（100点満点・記述式・複数選択式・感想欄）","既存の違反テスト・本採用筆記試験と独立して管理"];
+const APP_CHANGELOG=["教官アカウント承認時のランク指定を手入力から選択方式に変更","既存の未連携教官のランクを初期選択に反映"];
 
 // v3.26.0: authenticated written examination, versioned question bank and attempt snapshots.
 const ACADEMIC_EXAM_IMPORTED328={"enabled":false,"minutes":30,"pass_score":80,"shuffle_questions":false,"shuffle_choices":false,"questions":[{"type":"essay","text":"GZゾーン(グリーンゾーン)となっている場所を6つ以上答えよ。また、Redゾーン(レッドゾーン)とはどんな場所かを簡潔に説明せよ。","points":10,"rubric":""},{"type":"essay","text":"2.1 政府所有物の損壊のように2の項目は違反行為についてが該当するものであるが、2.5,2.6,2.7については注意して付与する必要がある。それは何故かそれぞれの違反行為の名称について明らかにした上で、理由を簡潔に説明しなさい。","points":10,"rubric":""},{"type":"essay","text":"違反者と荒らしについて簡潔に説明しなさい","points":10,"rubric":""},{"type":"essay","text":"ある警察官が救急箱を買うために自家用車で病院を訪れた。その際にギャングの方から「おい！捕まえてみろ！おら違反ついてるぞ！捕まってやるよ！」としつこくいってきた。この状況でこの警察官がとるべき適切な対応について分かりやすく簡潔に説明しなさい。","points":10,"rubric":""},{"type":"essay","text":"警察官が付与することができる違反1〜3の名称とそれぞれの収監時間について答えなさい。また、付与する違反が1.7,1.8,2.1,3.1,3.2,3.3の場合、合計収監時間は何分か答えなさい。","points":10,"rubric":""},{"type":"multi","text":"病院周辺の道路にて危険運転を繰り返し、VDMを行なっている者がいた。警察官はテーザーで違反者を下車させ対応を行なった。この時に警察官が付与する違反として正しくないものを全て選びなさい。","points":10,"choices":["1.4","1.7","1.8","1.12","2.4","3.2","3.4","3.6"],"correct":[],"rubric":""},{"type":"essay","text":"1.6に関して正式な違反の名称を答えなさい。また、具体的にどんな場面で付与するのか説明しなさい。","points":10,"rubric":""},{"type":"essay","text":"職務質問の際に書類提示を拒否された。その際に自動的につけられる違反の番号と名称をそれぞれ答えなさい。また、書類提示拒否以外にもこの違反を付与する場合がある。それはどんな場合か答えなさい。","points":10,"rubric":""},{"type":"essay","text":"市内巡回業務中、院内でVC乱用をしている者がいた。警察官が警告を出しているにも関わらず、音楽を流し続けていた。この時、警察官が付与する違反を全て答えなさい。(省略番号可)また、合計収監時間を答えなさい。","points":10,"rubric":""},{"type":"multi","text":"警察官としての立ち振る舞いとして適切なものを全て選びなさい。","points":10,"choices":["画面録画は原則1〜2日保存をする。","市内巡回や指名手配ジョブを終えて使用した警察車両は海に捨てる","管理者(アドミンさん)が不在の場合、警察官は自分達が対応できる他機関からの要請を対応してもよい","警察官が職務質問をする際に、逃げそうだと感じた為、追跡装置を装着した"],"correct":[],"rubric":""},{"type":"feedback","text":"最後にゲーム内の名前とテストに関する感想等あれば箇条書きでも大丈夫なので記入をお願いします。","points":0}]};
@@ -6207,7 +6207,7 @@ async function loadAdminAccounts(){
  const info=document.createElement('div');info.style.cssText='flex:1;min-width:0;overflow-wrap:anywhere';
  const name=document.createElement('div');name.style.cssText='font-size:14px;font-weight:700';name.textContent=a.display_name;
  const state=document.createElement('div');state.style.cssText='font-size:11px;color:'+(a.active?'#187447':'#946200');state.textContent=(a.role==='owner'?'システム管理者 ／ ':'')+(a.active?'● 有効':a.registration_submitted?'● 承認待ち':'● 申請未完了・停止中');info.append(name,state);row.append(info);
- const button=(label,action,color)=>{const b=document.createElement('button');b.type='button';b.className='btn small';b.style.cssText='font-size:11px;padding:5px 8px;min-height:32px;white-space:nowrap;color:'+color;b.textContent=label;b.onclick=()=>changeAdminAccount(a.id,action);row.append(b)};
+ const button=(label,action,color)=>{const b=document.createElement('button');b.type='button';b.className='btn small';b.style.cssText='font-size:11px;padding:5px 8px;min-height:32px;white-space:nowrap;color:'+color;b.textContent=label;b.onclick=()=>changeAdminAccount(a.id,action,a.display_name,a.instructor_rank);row.append(b)};
  if(a.role==='owner'){const lock=document.createElement('span');lock.className='sub';lock.style.fontSize='11px';lock.textContent='🔒 保護';row.append(lock)}else{if(!a.active&&a.registration_submitted)button('承認','enable','#187447');button('削除','delete','#b42318')}
  el.append(row);
  }if(!accounts.length)el.textContent='登録なし';
@@ -6217,11 +6217,31 @@ async function createAdminAccount(){
  const b={username:document.getElementById('newAdminUsername').value.trim(),display_name:document.getElementById('newAdminName').value.trim(),password:document.getElementById('newAdminPassword').value,role:'manager'};
  const r=await fetch('/api/admin/accounts',{method:'POST',headers:auth(),body:JSON.stringify(b)});const d=await r.json();document.getElementById('adminAccountsMessage').textContent=r.ok?'追加しました':(d.error||'登録失敗');if(r.ok){document.getElementById('newAdminPassword').value='';await loadAdminAccounts()}
 }
-async function changeAdminAccount(id,action){
- if(!confirm(action==='delete'?'この教官アカウントを削除しますか？ログインとパスキーが無効になります。研修記録は保持します。':action==='disable'?'この管理者を利用停止し、ログイン中の端末もログアウトさせますか？':action==='enable'?'再有効化しますか？':'パスワードを再設定しますか？'))return;
+function chooseInstructorRank3281(displayName,initialRank){
+ return new Promise(resolve=>{
+   const dialog=document.createElement('dialog');
+   dialog.setAttribute('aria-labelledby','rankApprovalTitle3281');
+   dialog.style.cssText='width:calc(100% - 32px);max-width:440px;max-height:calc(100dvh - 32px);overflow:auto;padding:22px;margin:auto;border:1px solid #cfd8e3;border-radius:16px;box-shadow:0 20px 56px rgba(7,27,51,.3);background:#fff;color:#0b1726;box-sizing:border-box';
+   dialog.innerHTML='<form><h2 id="rankApprovalTitle3281" style="margin:0 0 10px;font-size:20px;color:#102b46">教官アカウント承認</h2><div id="rankApprovalName3281" style="font-weight:800;overflow-wrap:anywhere;margin-bottom:12px"></div><p class="sub" style="margin:0 0 15px">教官ランクを選択して承認してください。</p><div class="field"><label for="rankApprovalSelect3281">教官ランク</label><select id="rankApprovalSelect3281" style="width:100%;min-height:48px;font-size:16px"></select></div><label style="display:flex;align-items:flex-start;gap:10px;font-size:13px;line-height:1.6;margin:15px 0 20px"><input id="rankApprovalRelink3281" type="checkbox" style="appearance:auto;width:20px;height:20px;min-width:20px;margin:2px 0 0;padding:0;flex:none"> <span>同名の未連携教官が存在する場合、本人確認済みとして過去の研修実績を引き継ぐ</span></label><div style="display:flex;gap:10px"><button type="button" class="btn" id="rankApprovalCancel3281" style="flex:1;min-height:44px">キャンセル</button><button type="submit" class="btn primary" style="flex:1;min-height:44px">承認する</button></div></form>';
+   const form=dialog.querySelector('form'),select=dialog.querySelector('#rankApprovalSelect3281'),relinkCheck=dialog.querySelector('#rankApprovalRelink3281'),cancel=dialog.querySelector('#rankApprovalCancel3281');
+   dialog.querySelector('#rankApprovalName3281').textContent=String(displayName||'教官');
+   for(const rank of INSTRUCTOR_RANKS){const opt=document.createElement('option');opt.value=rank;opt.textContent=rank;select.append(opt)}
+   select.value=normalizeInstructorRank(initialRank);
+   let done=false;
+   const finish=value=>{if(done)return;done=true;if(dialog.open)dialog.close();dialog.remove();resolve(value)};
+   cancel.onclick=()=>finish(null);
+   form.onsubmit=e=>{e.preventDefault();if(!INSTRUCTOR_RANKS.includes(select.value))return;finish({rank:select.value,relink:relinkCheck.checked})};
+   dialog.addEventListener('cancel',e=>{e.preventDefault();finish(null)});
+   dialog.addEventListener('close',()=>finish(null));
+   document.body.append(dialog);
+   try{dialog.showModal();cancel.focus()}catch(e){dialog.remove();alert('ランク選択画面を開けませんでした。ページを更新してください。');resolve(null)}
+ });
+}
+async function changeAdminAccount(id,action,displayName,initialRank){
+ if(action!=='enable'&&!confirm(action==='delete'?'この教官アカウントを削除しますか？ログインとパスキーが無効になります。研修記録は保持します。':action==='disable'?'この管理者を利用停止し、ログイン中の端末もログアウトさせますか？':'パスワードを再設定しますか？'))return;
  const password=action==='password'?prompt('新しいパスワード（12文字以上）'):null;if(action==='password'&&password===null)return;
  let rank=null,relink=false;
- if(action==='enable'){rank=prompt('教官ランクを入力：研修補佐 / 教官 / 上級教官 / 主任教官 / 統括教官','教官');if(!rank)return;relink=confirm('同名の未連携教官が存在する場合、本人確認済みとして過去実績を引き継ぎますか？');}
+ if(action==='enable'){const choice=await chooseInstructorRank3281(displayName,initialRank);if(!choice)return;rank=choice.rank;relink=choice.relink;}
 
  const r=await fetch(id<0?'/api/admin/instructors/discord-link':'/api/admin/accounts/'+id+'/'+action,{method:'POST',headers:auth(),body:JSON.stringify(id<0?{id:-id,discord_user_id:''}:{password,rank,relink})});const d=await r.json();if(!r.ok)alert(d.error||'失敗しました');await loadAdminAccounts();
 }
@@ -9848,8 +9868,8 @@ async function handle(request, env, ctx) {
  if(path==="/api/admin/accounts" && method==="GET"){
    if(!(await isOwnerAdmin()))return json({error:'forbidden'},403);
    await teacherRegistrationSchema(env);
-   const result=await env.DB.prepare("SELECT a.id,a.username,COALESCE((SELECT i.name FROM instructors i WHERE i.discord_user_id=a.discord_user_id),(SELECT r.name FROM teacher_registration_requests r WHERE r.discord_id=a.discord_user_id),a.display_name) display_name,a.role,CASE WHEN a.role='owner' THEN a.active ELSE (SELECT COUNT(*)=1 FROM instructors i WHERE i.discord_user_id=a.discord_user_id) END active,a.discord_user_id,EXISTS(SELECT 1 FROM teacher_registration_requests r WHERE r.discord_id=a.discord_user_id) AS registration_submitted FROM admin_accounts a ORDER BY a.id").all();
-   const extra=await env.DB.prepare("SELECT -i.id id,i.name display_name,'instructor' role,1 active,i.discord_user_id FROM instructors i WHERE i.discord_user_id IS NOT NULL AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1 AND NOT EXISTS(SELECT 1 FROM admin_accounts a WHERE a.discord_user_id=i.discord_user_id)").all();
+   const result=await env.DB.prepare("SELECT a.id,a.username,COALESCE((SELECT i.name FROM instructors i WHERE i.discord_user_id=a.discord_user_id),(SELECT r.name FROM teacher_registration_requests r WHERE r.discord_id=a.discord_user_id),a.display_name) display_name,a.role,CASE WHEN a.role='owner' THEN a.active ELSE (SELECT COUNT(*)=1 FROM instructors i WHERE i.discord_user_id=a.discord_user_id) END active,a.discord_user_id,EXISTS(SELECT 1 FROM teacher_registration_requests r WHERE r.discord_id=a.discord_user_id) AS registration_submitted,COALESCE((SELECT i.instructor_rank FROM instructors i WHERE i.discord_user_id=a.discord_user_id LIMIT 1),(SELECT i.instructor_rank FROM instructors i JOIN teacher_registration_requests rr ON i.name=rr.name COLLATE NOCASE WHERE rr.discord_id=a.discord_user_id AND i.discord_user_id IS NULL ORDER BY i.id LIMIT 1),'教官') AS instructor_rank FROM admin_accounts a ORDER BY a.id").all();
+   const extra=await env.DB.prepare("SELECT -i.id id,i.name display_name,'instructor' role,1 active,i.discord_user_id,i.instructor_rank FROM instructors i WHERE i.discord_user_id IS NOT NULL AND (SELECT COUNT(*) FROM instructors x WHERE x.discord_user_id=i.discord_user_id)=1 AND NOT EXISTS(SELECT 1 FROM admin_accounts a WHERE a.discord_user_id=i.discord_user_id)").all();
    return json({accounts:[...(result.results||[]),...(extra.results||[])]});
  }
  if(path==="/api/admin/accounts" && method==="POST"){
